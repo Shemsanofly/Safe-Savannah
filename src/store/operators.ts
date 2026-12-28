@@ -118,7 +118,7 @@ export async function createOperator(db: Queryable, op: { id: string; name: stri
   if (op.role === 'host' && !op.lodge_id) throw new DomainError(400, 'lodge_required', 'Choose the lodge this front-desk account works at');
   const touring = op.role === 'agency' || op.role === 'guide';
   if (touring && !op.tour_operator_id) throw new DomainError(400, 'tour_operator_required', 'Choose the tour operator this account works for');
-  if (touring && !(await db.query("SELECT 1 FROM visit_records WHERE record_type = 'tour_operator' AND code = $1 AND active", [op.tour_operator_id])).rowCount) {
+  if (touring && !(await db.query("SELECT 1 FROM visit_records WHERE record_type = 'tour_operator' AND code = $1 AND (details->>'active')::boolean", [op.tour_operator_id])).rowCount) {
     throw new DomainError(400, 'unknown_tour_operator', 'Unknown tour operator');
   }
   const r = await db.query<OperatorRow>(

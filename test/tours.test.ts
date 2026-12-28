@@ -72,7 +72,7 @@ describe.skipIf(!available)('tour operators, Today in the park and the tourism r
     trailId = (await db.query<{ id: number }>(`INSERT INTO safety_zones (area_id, name, kind, sensitivity, occupancy, buffer_m, geometry) VALUES ('ser','River trail','trail','medium','rarely',150,$1) RETURNING id`, [JSON.stringify(square(TRAIL, 50))])).rows[0]!.id;
     await upsertOperator(db, { id: 'admin1', name: 'Ada Admin', pin: '1111', role: 'admin' });
     await upsertOperator(db, { id: 'gate1', name: 'Gate Attendant', pin: '2222', role: 'ranger' });
-    await db.query(`INSERT INTO visit_records (record_type, code, name, active, demo) VALUES ('tour_operator', 'kilima', 'Kilima Safaris', true, false), ('tour_operator', 'other-tours', 'Other Tours', true, false)`);
+    await db.query(`INSERT INTO visit_records (record_type, code, name, details) VALUES ('tour_operator', 'kilima', 'Kilima Safaris', '{"active": true, "demo": false}'), ('tour_operator', 'other-tours', 'Other Tours', '{"active": true, "demo": false}')`);
     const pin = (await db.query<{ pin_hash: string }>(`SELECT pin_hash FROM operators WHERE id = 'admin1'`)).rows[0]!.pin_hash;
     await db.query(
       `INSERT INTO operators (id, name, pin_hash, role, tour_operator_id, phone) VALUES
@@ -107,7 +107,7 @@ describe.skipIf(!available)('tour operators, Today in the park and the tourism r
     const attempt = await checkGateAccess(db, 'gate1', { staffId: 'guide1', pin: '1111', zoneId: trailId, identityConfirmed: true, touristCount: 3 }, { timeZone: TZ });
     expect(attempt.decision).toBe('allowed');
     expect(attempt.tour_group).toMatchObject({ name: 'Walking safari', operator: 'Kilima Safaris', registered: 2, declared: 3 });
-    const acts = (await db.query("SELECT tourist_id, people, zone_id, kind FROM visit_records WHERE record_type = 'activity' AND tour_group_id IS NOT NULL ORDER BY tourist_id")).rows;
+    const acts = (await db.query("SELECT tourist_id, (details->>'people')::int AS people, zone_id, details->>'kind' AS kind FROM visit_records WHERE record_type = 'activity' AND tour_group_id IS NOT NULL ORDER BY tourist_id")).rows;
     expect(acts.map((a) => Number(a.people)).reduce((x, y) => x + y, 0)).toBe(3);
     expect(acts.every((a) => Number(a.zone_id) === trailId && a.kind === 'walking_safari')).toBe(true);
 
@@ -134,7 +134,7 @@ describe.skipIf(!available)('tour operators, Today in the park and the tourism r
     expect((await post(`/api/tourist/tour-groups/${view.groups[0].id}/leave`, emma)).json()).toEqual({ ok: true });
     expect((await get('/api/tourist/me', emma)).json().feed.tourGroup).toBeNull();
     expect((await post(`/api/tours/groups/${view.groups[0].id}/back`, office)).json()).toEqual({ ok: true });
-    expect((await db.query("SELECT count(*)::int AS n FROM visit_records WHERE record_type = 'activity' AND tour_group_id IS NOT NULL AND returned_at IS NULL")).rows[0].n).toBe(0);
+    expect((await db.query("SELECT count(*)::int AS n FROM visit_records WHERE record_type = 'activity' AND tour_group_id IS NOT NULL AND closed_at IS NULL")).rows[0].n).toBe(0);
   });
 
   it('a group with nobody registered still counts at the gate, and a radio entry works without a camera', async () => {
@@ -142,7 +142,7 @@ describe.skipIf(!available)('tour operators, Today in the park and the tourism r
     await post('/api/tours/groups', office, { name: 'Walk-in group', guide_id: 'guide1', area_id: 'ser', kind: 'game_drive', day: today, back_by: '23:59' });
     const attempt = await checkGateAccess(db, 'gate1', { staffId: 'guide1', pin: '1111', zoneId: trailId, identityConfirmed: true, touristCount: 5 }, { timeZone: TZ });
     expect(attempt.tour_group).toMatchObject({ registered: 0, declared: 5 });
-    expect((await db.query("SELECT tourist_id, people FROM visit_records WHERE record_type = 'activity' AND tour_group_id IS NOT NULL")).rows).toEqual([{ tourist_id: null, people: 5 }]);
+    expect((await db.query("SELECT tourist_id, (details->>'people')::int AS people FROM visit_records WHERE record_type = 'activity' AND tour_group_id IS NOT NULL")).rows).toEqual([{ tourist_id: null, people: 5 }]);
     // A second group, entered by radio.
     const second = (await post('/api/tours/groups', office, { name: 'Radio group', area_id: 'ser', kind: 'picnic', day: today, back_by: '23:59', members: ['+255765000202'] })).json();
     expect((await post(`/api/tours/groups/${second.id}/enter`, office, { zone_id: trailId, declared: 1 })).json()).toEqual({ ok: true });
@@ -195,11 +195,15 @@ describe.skipIf(!available)('tour operators, Today in the park and the tourism r
     const guests = (await db.query<{ id: number }>('SELECT id FROM tourists ORDER BY id')).rows;
     const started = new Date(Date.now() - 2 * 86_400_000);
     const c = (await db.query<{ id: number }>(
-      `INSERT INTO visit_records (record_type, lodge_id, reason, started_by, started_at, completed_at, closed_at, closed_reason, demo) VALUES ('roll_call','camp-lodge','Lion','system',$1,$2,$2,'all_clear',false) RETURNING id`,
+      `INSERT INTO visit_records (record_type, lodge_id, starts_at, closed_at, details)
+       VALUES ('roll_call','camp-lodge',$1,$2,jsonb_build_object('reason','Lion','started_by','system','completed_at',$2::timestamptz,'closed_reason','all_clear','demo',false)) RETURNING id`,
       [started, new Date(started.getTime() + 240_000)],
     )).rows[0]!.id;
-    await db.query(`INSERT INTO visit_records (record_type, check_id, tourist_id, status, channel, responded_at) VALUES ('roll_call_response',$1,$2,'safe','app',$3), ('roll_call_response',$1,$4,'help','sms',$3)`, [c, guests[0]!.id, started, guests[1]!.id]);
-    await db.query(`INSERT INTO visit_records (record_type, tourist_id, lodge_id, from_place, to_key, people, status, created_at, accepted_at) VALUES ('escort',$1,'camp-lodge','Tent 1','dining',1,'done',$2,$3)`,
+    await db.query(`INSERT INTO visit_records (record_type, check_id, tourist_id, status, details) VALUES
+         ('roll_call_response',$1,$2,'safe',jsonb_build_object('channel','app','responded_at',$3::timestamptz)),
+         ('roll_call_response',$1,$4,'help',jsonb_build_object('channel','sms','responded_at',$3::timestamptz))`, [c, guests[0]!.id, started, guests[1]!.id]);
+    await db.query(`INSERT INTO visit_records (record_type, tourist_id, lodge_id, status, created_at, details)
+       VALUES ('escort',$1,'camp-lodge','done',$2,jsonb_build_object('from_place','Tent 1','to_key','dining','people',1,'accepted_at',$3::timestamptz))`,
       [guests[0]!.id, started, new Date(started.getTime() + 90_000)]);
     const r = await tourismReport(db, { days: 30, timeZone: TZ });
     expect(r.totals).toMatchObject({ lodges: 1, people_now: 2, roll_calls: 1, asked: 2, accounted: 2, accounted_pct: 100, needed_help: 1, escorts: 1 });

@@ -397,7 +397,7 @@ export async function buildApp(cfg: AppConfig, db: Db, opts: { logger?: boolean;
     const cameras = camerasView(snap, now, perms.canViewTechnical);
     const cameraState = new Map(cameras.map((c) => [c.id, c.feedState]));
     const active = snap.events.filter((e) => e.status === 'open' || e.status === 'acknowledged');
-    const gatePending = req.operator!.role === 'admin' ? Number((await db.query("SELECT count(*) AS n FROM gate_records WHERE record_type = 'attempt' AND decision = 'denied' AND reviewed_at IS NULL")).rows[0].n) : 0;
+    const gatePending = req.operator!.role === 'admin' ? Number((await db.query("SELECT count(*) AS n FROM gate_records WHERE record_type = 'attempt' AND status = 'denied' AND details->>'reviewed_at' IS NULL")).rows[0].n) : 0;
     return {
       serverTime: new Date(now).toISOString(),
       operator: req.operator,

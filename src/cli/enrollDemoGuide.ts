@@ -59,8 +59,8 @@ try {
   await writeFile(portraitPath, portrait, { mode: 0o600 });
   await setGatePermission(db, adminId, { staffId, zoneId, active: true, expiresAt: null });
   const probe = await faces.extract((await sharp(jpeg).rotate(3).jpeg({ quality: 82 }).toBuffer()).toString('base64'));
-  const profiles = (await db.query(`SELECT p.staff_id,p.encrypted_template FROM gate_records p JOIN operators o ON o.id=p.staff_id
-    WHERE p.record_type='face_profile' AND p.active AND o.active AND p.model_id=$1`, [FACE_MODEL_ID])).rows;
+  const profiles = (await db.query(`SELECT p.staff_id,p.details->>'encrypted_template' AS encrypted_template FROM gate_records p JOIN operators o ON o.id=p.staff_id
+    WHERE p.record_type='face_profile' AND p.active AND o.active AND p.details->>'model_id'=$1`, [FACE_MODEL_ID])).rows;
   const match = probe.embedding ? rankFaces(probe.embedding, profiles.map((p) => ({ staffId: p.staff_id, vector: decryptFace(p.staff_id, p.encrypted_template, cfg.FACE_TEMPLATE_KEY!) })), cfg.GATE_FACE_THRESHOLD, cfg.GATE_FACE_MARGIN) : null;
   if (match?.match?.staffId !== staffId) throw new Error('The enrolled reference did not pass the independent transformed-image match check.');
   console.log(`Enrolled ${name} (${staffId}) from the supplied reference photo. Authorized demo attraction: ${zone.name} (zone ${zoneId}).`);

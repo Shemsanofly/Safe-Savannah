@@ -176,7 +176,8 @@ export class OutboxWorker {
   private async recordOutcome(jobId: number, attempts: number, startedAt: Date, o: SendOutcome): Promise<void> {
     await withTx(this.db, async (c) => {
       await c.query(
-        `INSERT INTO system_records (record_type, job_id, started_at, outcome, http_status, note) VALUES ('send_attempt', $1, $2, $3, $4, $5)`,
+        `INSERT INTO system_records (record_type, job_id, note, details)
+         VALUES ('send_attempt', $1, $5, jsonb_strip_nulls(jsonb_build_object('started_at', $2::timestamptz, 'outcome', $3::text, 'http_status', $4::int)))`,
         [jobId, startedAt, o.kind, o.httpStatus ?? null, 'detail' in o ? (o.detail ?? null) : null],
       );
       switch (o.kind) {
@@ -281,7 +282,7 @@ export async function requestResend(db: Db, jobId: number, actor: string): Promi
       [jobId, `resend requested by ${actor} (previous: ${job.status})`],
     );
     await c.query(
-      `INSERT INTO system_records (record_type, event_id, actor, action, channel, note) VALUES ('event_action', $1, $2, 'sms_resend_requested', 'dashboard', $3)`,
+      `INSERT INTO system_records (record_type, event_id, actor, action, note, details) VALUES ('event_action', $1, $2, 'sms_resend_requested', $3, '{"channel": "dashboard"}')`,
       [job.event_id, actor, `SMS to ${job.recipient_alias} re-queued (was ${job.status})`],
     );
     await c.query('SELECT pg_notify($1, $2)', [NOTIFY_CHANNEL, String(job.event_id)]);

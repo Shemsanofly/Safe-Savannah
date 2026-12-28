@@ -232,16 +232,18 @@ export async function getIncidentDetail(db: Queryable, id: number): Promise<Inci
   if (!event) return null;
   const [actions, jobs, attempts, tourist, detection] = await Promise.all([
     db.query<EventActionRow & { actor_name: string | null }>(
-      `SELECT a.id, a.event_id, a.actor, a.action, a.channel, a.note, a.client_action_id, a.created_at, o.name AS actor_name
+      `SELECT a.id, a.event_id, a.actor, a.action, a.details->>'channel' AS channel, a.note, a.details->>'client_action_id' AS client_action_id, a.created_at,
+              o.name AS actor_name
          FROM system_records a LEFT JOIN operators o ON o.id = a.actor
         WHERE a.record_type = 'event_action' AND a.event_id = $1 ORDER BY a.created_at, a.id`,
       [id],
     ),
     db.query<NotificationJobRow>('SELECT * FROM notification_jobs WHERE event_id = $1 ORDER BY id', [id]),
     db.query<NotificationAttemptRow>(
-      `SELECT t.id, t.job_id, t.started_at, t.created_at AS finished_at, t.outcome, t.http_status, t.note AS detail
+      `SELECT t.id, t.job_id, (t.details->>'started_at')::timestamptz AS started_at, t.created_at AS finished_at, t.details->>'outcome' AS outcome,
+              (t.details->>'http_status')::int AS http_status, t.note AS detail
          FROM system_records t JOIN notification_jobs j ON j.id = t.job_id
-        WHERE t.record_type = 'send_attempt' AND j.event_id = $1 ORDER BY t.started_at, t.id`,
+        WHERE t.record_type = 'send_attempt' AND j.event_id = $1 ORDER BY (t.details->>'started_at')::timestamptz, t.id`,
       [id],
     ),
     event.tourist_id

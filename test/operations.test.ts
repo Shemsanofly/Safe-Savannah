@@ -147,7 +147,8 @@ describe.skipIf(!available)('operations API (PostgreSQL)', () => {
     expect(await ids('?sort=confidence&order=desc')).toEqual([b.id, c.id, a.id, d.id]);
     const p2 = (await req('off', 'GET', '/api/incidents?pageSize=5&page=1&sort=id&order=asc')).json();
     expect(p2).toMatchObject({ total: 4, pages: 1, page: 1 });
-    const today = new Date().toISOString().slice(0, 10);
+    // "Today" is the park's day (the filter uses the park's time zone), not the UTC day.
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: cfg.TIMEZONE });
     expect((await ids(`?from=${today}&to=${today}`, 'off')).length).toBeGreaterThanOrEqual(3);
     expect(await ids('?from=2001-01-01&to=2001-01-02')).toEqual([]);
     const item = (await req('off', 'GET', `/api/incidents?status=closed`)).json().items[0];
@@ -158,7 +159,7 @@ describe.skipIf(!available)('operations API (PostgreSQL)', () => {
 
   it('incident detail includes ownership, chronological timeline and SMS history', async () => {
     const { a } = await seed();
-    await db.query(`INSERT INTO system_records (record_type, job_id, started_at, outcome, note) SELECT 'send_attempt', id, now(), 'transient', 'network: ENETUNREACH' FROM notification_jobs WHERE event_id = $1`, [a.id]);
+    await db.query(`INSERT INTO system_records (record_type, job_id, note, details) SELECT 'send_attempt', id, 'network: ENETUNREACH', jsonb_build_object('started_at', now(), 'outcome', 'transient') FROM notification_jobs WHERE event_id = $1`, [a.id]);
     const d = (await req('off', 'GET', `/api/incidents/${a.id}`)).json();
     expect(d.event).toMatchObject({ status: 'closed', acknowledged_by_name: 'Omar Officer', closed_by_name: 'Omar Officer' });
     expect(d.event).not.toHaveProperty('snapshot_path');
