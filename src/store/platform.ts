@@ -427,8 +427,11 @@ async function notifyWildlife(
     // Stored in every guest language; title_en/title_sw stay for staff views and older clients.
     const content = alertContent(sp.key, place, simulated);
     await c.query(
-      `INSERT INTO visit_records (record_type, area_id, event_id, level, title_en, title_sw, body_en, body_sw, actions_en, actions_sw, content, place, expires_at, demo)
-       VALUES ('alert',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, now() + interval '6 hours', $12)`,
+      `INSERT INTO visit_records (record_type, area_id, event_id, ends_at, details)
+       VALUES ('alert',$1,$2, now() + interval '6 hours',
+         jsonb_strip_nulls(jsonb_build_object('level',$3::text,'title_en',$4::text,'title_sw',$5::text,'body_en',$6::text,'body_sw',$7::text,
+           'place',$11::text,'demo',$12::boolean))
+         || jsonb_build_object('actions_en',$8::jsonb,'actions_sw',$9::jsonb,'content',$10::jsonb))`,
       [areaId, e.id, lvl, content.en.title, content.sw.title, content.en.body, content.sw.body,
         JSON.stringify(content.en.actions), JSON.stringify(content.sw.actions), JSON.stringify(content), place, e.demo],
     );
@@ -503,7 +506,7 @@ export async function createSos(db: Db, input: SosInput, opts: MessagingOpts): P
       )
     ).rows[0]!;
     const actor = tourist ? `tourist:${tourist.id}` : `${input.channel}:${phone}`;
-    await c.query(`INSERT INTO system_records (record_type, event_id, actor, action, channel, note) VALUES ('event_action', $1,$2,'opened',$3,$4)`, [
+    await c.query(`INSERT INTO system_records (record_type, event_id, actor, action, note, details) VALUES ('event_action', $1,$2,'opened',$4, jsonb_build_object('channel', $3::text))`, [
       e.id, actor, input.channel === 'app' ? 'dashboard' : input.channel === 'voice' ? 'phone' : input.channel,
       `SOS via ${input.channel.toUpperCase()}: ${label}. ${input.description?.trim() ? `"${input.description.trim()}". ` : ''}Location: ${lat !== null && lat !== undefined ? 'shared by phone' : `registered area (${place})`}.`,
     ]);
@@ -599,8 +602,9 @@ export async function touristFeed(db: Queryable, t: TouristRow, timeZone = 'Afri
   const [area, alerts, active, sos, checks, escort, activity, tourGroup, today] = await Promise.all([
     db.query<AreaRow>('SELECT * FROM areas WHERE id = $1', [t.area_id]),
     db.query(
-      `SELECT a.id, a.level, a.title_en, a.title_sw, a.body_en, a.body_sw, a.actions_en, a.actions_sw, a.place, a.created_at, a.expires_at, a.event_id,
-              e.status AS incident_status, a.demo
+      `SELECT a.id, a.details->>'level' AS level, a.details->>'title_en' AS title_en, a.details->>'title_sw' AS title_sw, a.details->>'body_en' AS body_en,
+              a.details->>'body_sw' AS body_sw, a.details->'actions_en' AS actions_en, a.details->'actions_sw' AS actions_sw, a.details->>'place' AS place,
+              a.created_at, a.ends_at AS expires_at, a.event_id, e.status AS incident_status, (a.details->>'demo')::boolean AS demo
          FROM visit_records a LEFT JOIN events e ON e.id = a.event_id
         WHERE a.record_type = 'alert' AND a.area_id = $1 AND (a.tourist_id IS NULL OR a.tourist_id = $2) AND a.created_at > now() - interval '48 hours'
         ORDER BY a.created_at DESC LIMIT 30`,
@@ -609,7 +613,7 @@ export async function touristFeed(db: Queryable, t: TouristRow, timeZone = 'Afri
     db.query<{ n: number }>(`SELECT count(*)::int n FROM events WHERE kind='wildlife' AND area_id=$1 AND status IN ('open','acknowledged') AND risk_level IN ('medium','high','critical')`, [t.area_id]),
     db.query(
       `SELECT e.id, e.emergency_type, e.status, e.opened_at, e.acknowledged_at, e.closed_at, e.description, e.report_channel, o.name AS ranger_name,
-              (SELECT json_agg(json_build_object('at', a.created_at, 'action', a.action, 'channel', a.channel, 'note', CASE WHEN a.action IN ('opened','handoff') THEN NULL ELSE a.note END) ORDER BY a.created_at)
+              (SELECT json_agg(json_build_object('at', a.created_at, 'action', a.action, 'channel', a.details->>'channel', 'note', CASE WHEN a.action IN ('opened','handoff') THEN NULL ELSE a.note END) ORDER BY a.created_at)
                  FROM system_records a WHERE a.record_type = 'event_action' AND a.event_id = e.id AND a.action IN ('opened','acknowledged','closed','dismissed')) AS updates
          FROM events e LEFT JOIN operators o ON o.id = e.acknowledged_by
         WHERE e.kind = 'sos' AND e.tourist_id = $1 ORDER BY e.opened_at DESC LIMIT 20`,

@@ -78,7 +78,7 @@ describe.skipIf(!available)('automatic guide face entry (PostgreSQL)', () => {
   const grant = (active = true, extra = {}) => request('admin', 'POST', '/api/gate/permissions', { staffId: 'guide', zoneId, active, ...extra });
   const begin = (who = 'guard') => request(who, 'POST', '/api/gate/face/begin', { zoneId, touristCount: 4 });
   async function scan(id: string, image = frame()) {
-    await db.query("UPDATE gate_records SET last_frame_at = now() - interval '1 second' WHERE record_type = 'face_session' AND uid = $1", [id]);
+    await db.query("UPDATE gate_records SET details = details || jsonb_build_object('last_frame_at', now() - interval '1 second') WHERE record_type = 'face_session' AND uid = $1", [id]);
     return request('guard', 'POST', '/api/gate/face/scan', { challengeId: id, image });
   }
   async function readyGuide(physical = false) {
@@ -128,7 +128,7 @@ describe.skipIf(!available)('automatic guide face entry (PostgreSQL)', () => {
     await enroll();
     const profiles = (await request('admin', 'GET', '/api/gate/face/status')).body;
     expect(profiles).not.toMatch(/encrypted_template|embedding|controller-secret/);
-    const stored = (await db.query("SELECT encrypted_template FROM gate_records WHERE record_type = 'face_profile'")).rows[0].encrypted_template;
+    const stored = (await db.query("SELECT details->>'encrypted_template' AS encrypted_template FROM gate_records WHERE record_type = 'face_profile'")).rows[0].encrypted_template;
     expect(decryptFace('guide', stored, key)).toEqual(vector(0));
   });
 
@@ -165,7 +165,7 @@ describe.skipIf(!available)('automatic guide face entry (PostgreSQL)', () => {
   it('allows an admin-authorized staff reference photo, with physical liveness still required on arrival', async () => {
     const service = new FaceGateService(db, currentConfig, faces, transport);
     await service.enrollReferencePhoto('admin', 'guide', frame(), true);
-    const profile = (await db.query("SELECT enrollment_kind,consent_at FROM gate_records WHERE record_type = 'face_profile'")).rows[0];
+    const profile = (await db.query("SELECT details->>'enrollment_kind' AS enrollment_kind,(details->>'consent_at')::timestamptz AS consent_at FROM gate_records WHERE record_type = 'face_profile'")).rows[0];
     expect(profile.enrollment_kind).toBe('reference_photo'); expect(profile.consent_at).toBeInstanceOf(Date);
     await grant(); await openApp(true); await heartbeat();
     const id = (await begin()).json().challengeId;
@@ -177,21 +177,21 @@ describe.skipIf(!available)('automatic guide face entry (PostgreSQL)', () => {
     await enroll();
     expect((await enroll('other', 'guide')).statusCode).toBe(409);
     expect((await request('admin', 'POST', '/api/gate/face/guide/erase')).statusCode).toBe(200);
-    expect((await db.query("SELECT active, encrypted_template FROM gate_records WHERE record_type = 'face_profile'")).rows[0]).toMatchObject({ active: false, encrypted_template: null });
+    expect((await db.query("SELECT active, details->>'encrypted_template' AS encrypted_template FROM gate_records WHERE record_type = 'face_profile'")).rows[0]).toMatchObject({ active: false, encrypted_template: null });
   });
 
   it('allows a demo reference photo in simulation and excludes it from physical gate authorization', async () => {
     await db.query("UPDATE operators SET demo = true WHERE id = 'guide'");
     const demo = new FaceGateService(db, currentConfig, faces, transport);
     await demo.enrollDemoPhoto('admin', 'guide', frame());
-    const profile = (await db.query("SELECT enrollment_kind,consent_at,profile_version AS version FROM gate_records WHERE record_type = 'face_profile'")).rows[0];
+    const profile = (await db.query("SELECT details->>'enrollment_kind' AS enrollment_kind,(details->>'consent_at')::timestamptz AS consent_at,details->>'profile_version' AS version FROM gate_records WHERE record_type = 'face_profile'")).rows[0];
     expect(profile).toMatchObject({ enrollment_kind: 'demo_photo', consent_at: null });
     await grant();
     const id = (await begin()).json().challengeId;
     await approachAndTurn(id);
     expect((await scan(id)).json().gate.state).toBe('open');
     await expect(verifyCurrentAuthorization(db, { staff_id: 'guide', zone_id: zoneId, actor_id: 'guard', profile_version: profile.version })).rejects.toThrow();
-    await db.query("UPDATE gate_records SET close_after = now() - interval '1 second' WHERE record_type = 'open_command'");
+    await db.query("UPDATE gate_records SET details = details || jsonb_build_object('close_after', now() - interval '1 second') WHERE record_type = 'open_command'");
     await openApp(true);
     const physical = (await begin()).json().challengeId;
     expect((await scan(physical)).json()).toMatchObject({ state: 'denied', reason: 'face_not_enrolled' });
@@ -222,9 +222,9 @@ describe.skipIf(!available)('automatic guide face entry (PostgreSQL)', () => {
     const repeat = await scan(id);
     expect(repeat.json().state).toBe('complete');
     expect((await db.query("SELECT count(*) AS n FROM gate_records WHERE record_type = 'open_command'")).rows[0].n).toBe(1);
-    expect((await db.query("SELECT method,tourist_count,reason FROM gate_records WHERE record_type = 'attempt'")).rows[0]).toMatchObject({ method: 'face', tourist_count: 4, reason: 'face_authorized' });
+    expect((await db.query("SELECT details->>'method' AS method,tourist_count,details->>'reason' AS reason FROM gate_records WHERE record_type = 'attempt'")).rows[0]).toMatchObject({ method: 'face', tourist_count: 4, reason: 'face_authorized' });
     expect((await begin()).statusCode).toBe(409);
-    await db.query("UPDATE gate_records SET close_after = now() - interval '1 second' WHERE record_type = 'open_command'");
+    await db.query("UPDATE gate_records SET details = details || jsonb_build_object('close_after', now() - interval '1 second') WHERE record_type = 'open_command'");
     expect((await request('guard', 'GET', `/api/gate/face/status?zoneId=${zoneId}`)).json().gate.state).toBe('closed');
   });
 
@@ -326,7 +326,7 @@ describe.skipIf(!available)('automatic guide face entry (PostgreSQL)', () => {
     const result = (await scan(id, image)).json();
     expect(result.state).toBe('complete');
     expect(calls).toHaveLength(1);
-    expect((await db.query("SELECT frames FROM gate_records WHERE record_type = 'face_session' AND uid = $1", [id])).rows[0].frames).toBe(1);
+    expect((await db.query("SELECT (details->>'frames')::int AS frames FROM gate_records WHERE record_type = 'face_session' AND uid = $1", [id])).rows[0].frames).toBe(1);
   });
 
   it('blocks actuation on stale or unsafe controller status and rejects stale callbacks', async () => {

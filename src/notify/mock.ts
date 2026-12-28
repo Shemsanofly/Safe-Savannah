@@ -4,14 +4,14 @@ import type { SendOutcome, SmsMessage, SmsProvider } from './provider.js';
 export type MockUplink = 'up' | 'down' | 'timeout';
 
 export async function getMockUplink(db: Db): Promise<MockUplink> {
-  const r = await db.query<{ value: MockUplink }>(`SELECT value FROM system_records WHERE record_type = 'setting' AND key = 'mock_uplink'`);
+  const r = await db.query<{ value: MockUplink }>(`SELECT details->'value' AS value FROM system_records WHERE record_type = 'setting' AND key = 'mock_uplink'`);
   return r.rows[0]?.value ?? 'up';
 }
 
 export async function setMockUplink(db: Db, value: MockUplink): Promise<void> {
   await db.query(
-    `INSERT INTO system_records (record_type, key, value, updated_at) VALUES ('setting', 'mock_uplink', $1::jsonb, now())
-     ON CONFLICT (record_type, key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
+    `INSERT INTO system_records (record_type, key, details, updated_at) VALUES ('setting', 'mock_uplink', jsonb_build_object('value', $1::jsonb), now())
+     ON CONFLICT (record_type, key) DO UPDATE SET details = EXCLUDED.details, updated_at = now()`,
     [JSON.stringify(value)],
   );
   if (value === 'up') {
@@ -35,7 +35,7 @@ export class MockSms implements SmsProvider {
     if (uplink === 'down') return { kind: 'transient', detail: 'mock uplink down (simulated: ENETUNREACH)' };
     if (uplink === 'timeout') return { kind: 'ambiguous', detail: 'mock timeout (simulated): outcome unknown' };
     const r = await this.db.query<{ id: number }>(
-      "INSERT INTO system_records (record_type, recipient_alias, to_number, body) VALUES ('mock_sms', $1, $2, $3) RETURNING id",
+      "INSERT INTO system_records (record_type, details) VALUES ('mock_sms', jsonb_build_object('recipient_alias', $1::text, 'to_number', $2::text, 'body', $3::text)) RETURNING id",
       [msg.recipientAlias, msg.to, msg.body],
     );
     return { kind: 'accepted', messageId: `MOCK-${r.rows[0]!.id}`, providerStatus: 'MockAccepted' };

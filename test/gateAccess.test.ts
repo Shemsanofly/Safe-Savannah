@@ -123,8 +123,10 @@ describe.skipIf(!available)('staff gate access (PostgreSQL)', () => {
   });
 
   it('limits the attendant even when different staff IDs are attempted', async () => {
-    await db.query(`INSERT INTO gate_records (record_type,zone_id,claimed_staff_id,actor_id,decision,reason,identity_confirmed,method,tourist_count)
-      SELECT 'attempt', $1, 'visitor-' || n, 'guard', 'denied', 'invalid_credentials', false, 'credentials', 0 FROM generate_series(1,30) n`, [zoneId]);
+    await db.query(`INSERT INTO gate_records (record_type,zone_id,actor_id,status,tourist_count,details)
+      SELECT 'attempt', $1, 'guard', 'denied', 0,
+        jsonb_build_object('claimed_staff_id', 'visitor-' || n, 'reason', 'invalid_credentials', 'identity_confirmed', false, 'method', 'credentials')
+      FROM generate_series(1,30) n`, [zoneId]);
     const response = await check();
     expect(response.statusCode).toBe(429);
     expect(response.json().message).toContain('one minute');

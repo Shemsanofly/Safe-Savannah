@@ -27,17 +27,17 @@ export async function tourismReport(db: Queryable, opts: TourismOpts) {
           (SELECT count(*)::int FROM events e WHERE e.kind = 'wildlife' AND e.safety_zone_id = l.zone_id AND e.opened_at > ${since}) AS alerts_at_lodge,
           (SELECT count(*)::int FROM events e WHERE e.kind = 'wildlife' AND e.area_id = l.area_id AND e.risk_level IN ('high','critical') AND e.opened_at > ${since}) AS alerts_area,
           -- roll calls: how many, guests asked, accounted for (safe or asked for help), time until everyone answered
-          (SELECT count(*)::int FROM visit_records c WHERE c.record_type = 'roll_call' AND c.lodge_id = l.id AND c.started_at > ${since}) AS roll_calls,
-          (SELECT count(*)::int FROM visit_records r JOIN visit_records c ON c.record_type = 'roll_call' AND c.id = r.check_id WHERE r.record_type = 'roll_call_response' AND c.lodge_id = l.id AND c.started_at > ${since}) AS asked,
-          (SELECT count(*)::int FROM visit_records r JOIN visit_records c ON c.record_type = 'roll_call' AND c.id = r.check_id WHERE r.record_type = 'roll_call_response' AND c.lodge_id = l.id AND c.started_at > ${since} AND r.status <> 'pending') AS accounted,
-          (SELECT count(*)::int FROM visit_records r JOIN visit_records c ON c.record_type = 'roll_call' AND c.id = r.check_id WHERE r.record_type = 'roll_call_response' AND c.lodge_id = l.id AND c.started_at > ${since} AND r.status = 'help') AS needed_help,
-          (SELECT ${median('EXTRACT(EPOCH FROM c.completed_at - c.started_at)')} FROM visit_records c WHERE c.record_type = 'roll_call' AND c.lodge_id = l.id AND c.started_at > ${since} AND c.completed_at IS NOT NULL) AS median_all_answered_s,
+          (SELECT count(*)::int FROM visit_records c WHERE c.record_type = 'roll_call' AND c.lodge_id = l.id AND c.starts_at > ${since}) AS roll_calls,
+          (SELECT count(*)::int FROM visit_records r JOIN visit_records c ON c.record_type = 'roll_call' AND c.id = r.check_id WHERE r.record_type = 'roll_call_response' AND c.lodge_id = l.id AND c.starts_at > ${since}) AS asked,
+          (SELECT count(*)::int FROM visit_records r JOIN visit_records c ON c.record_type = 'roll_call' AND c.id = r.check_id WHERE r.record_type = 'roll_call_response' AND c.lodge_id = l.id AND c.starts_at > ${since} AND r.status <> 'pending') AS accounted,
+          (SELECT count(*)::int FROM visit_records r JOIN visit_records c ON c.record_type = 'roll_call' AND c.id = r.check_id WHERE r.record_type = 'roll_call_response' AND c.lodge_id = l.id AND c.starts_at > ${since} AND r.status = 'help') AS needed_help,
+          (SELECT ${median("EXTRACT(EPOCH FROM (c.details->>'completed_at')::timestamptz - c.starts_at)")} FROM visit_records c WHERE c.record_type = 'roll_call' AND c.lodge_id = l.id AND c.starts_at > ${since} AND c.details->>'completed_at' IS NOT NULL) AS median_all_answered_s,
           -- guest requests
           (SELECT count(*)::int FROM visit_records x WHERE x.record_type = 'escort' AND x.lodge_id = l.id AND x.created_at > ${since}) AS escorts,
-          (SELECT ${median('EXTRACT(EPOCH FROM x.accepted_at - x.created_at)')} FROM visit_records x WHERE x.record_type = 'escort' AND x.lodge_id = l.id AND x.created_at > ${since} AND x.accepted_at IS NOT NULL) AS median_escort_accept_s,
-          (SELECT count(*)::int FROM visit_records g WHERE g.record_type = 'activity' AND g.lodge_id = l.id AND g.cancelled_at IS NULL AND g.created_at > ${since}) AS activities,
-          (SELECT count(*)::int FROM visit_records g WHERE g.record_type = 'activity' AND g.lodge_id = l.id AND g.cancelled_at IS NULL AND g.created_at > ${since}
-              AND COALESCE(g.returned_at, now()) > g.ends_at + ($4::int * interval '1 minute')) AS activities_late,
+          (SELECT ${median("EXTRACT(EPOCH FROM (x.details->>'accepted_at')::timestamptz - x.created_at)")} FROM visit_records x WHERE x.record_type = 'escort' AND x.lodge_id = l.id AND x.created_at > ${since} AND x.details->>'accepted_at' IS NOT NULL) AS median_escort_accept_s,
+          (SELECT count(*)::int FROM visit_records g WHERE g.record_type = 'activity' AND g.lodge_id = l.id AND g.details->>'cancelled_at' IS NULL AND g.created_at > ${since}) AS activities,
+          (SELECT count(*)::int FROM visit_records g WHERE g.record_type = 'activity' AND g.lodge_id = l.id AND g.details->>'cancelled_at' IS NULL AND g.created_at > ${since}
+              AND COALESCE(g.closed_at, now()) > g.ends_at + ($4::int * interval '1 minute')) AS activities_late,
           -- guest SOS and how fast a ranger responded
           (SELECT count(*)::int FROM events e JOIN tourists t ON t.id = e.tourist_id WHERE e.kind = 'sos' AND t.lodge_id = l.id AND e.opened_at > ${since}) AS sos,
           (SELECT ${median('EXTRACT(EPOCH FROM e.acknowledged_at - e.opened_at)')} FROM events e JOIN tourists t ON t.id = e.tourist_id
@@ -48,12 +48,13 @@ export async function tourismReport(db: Queryable, opts: TourismOpts) {
       p,
     ),
     db.query(
-      `SELECT c.id, c.lodge_id, l.name AS lodge_name, c.reason, c.started_at, c.completed_at, c.closed_at, c.closed_reason, c.started_by = 'system' AS automatic, c.demo,
+      `SELECT c.id, c.lodge_id, l.name AS lodge_name, c.details->>'reason' AS reason, c.starts_at AS started_at, (c.details->>'completed_at')::timestamptz AS completed_at, c.closed_at,
+              c.details->>'closed_reason' AS closed_reason, c.details->>'started_by' = 'system' AS automatic, (c.details->>'demo')::boolean AS demo,
               count(r.*)::int AS asked, count(r.*) FILTER (WHERE r.status = 'safe')::int AS safe, count(r.*) FILTER (WHERE r.status = 'help')::int AS help,
-              count(r.*) FILTER (WHERE r.channel = 'sms')::int AS by_sms, count(r.*) FILTER (WHERE r.channel = 'host')::int AS by_desk
+              count(r.*) FILTER (WHERE r.details->>'channel' = 'sms')::int AS by_sms, count(r.*) FILTER (WHERE r.details->>'channel' = 'host')::int AS by_desk
          FROM visit_records c JOIN lodges l ON l.id = c.lodge_id LEFT JOIN visit_records r ON r.record_type = 'roll_call_response' AND r.check_id = c.id
-        WHERE c.record_type = 'roll_call' AND c.started_at > ${since} AND ($2::text IS NULL OR c.lodge_id = $2)
-        GROUP BY c.id, l.name ORDER BY c.started_at DESC LIMIT 12`,
+        WHERE c.record_type = 'roll_call' AND c.starts_at > ${since} AND ($2::text IS NULL OR c.lodge_id = $2)
+        GROUP BY c.id, l.name ORDER BY c.starts_at DESC LIMIT 12`,
       [days, lodge],
     ),
     // Guest mix: travellers whose stay overlaps the period (at this lodge, or anywhere for admins).
@@ -64,21 +65,21 @@ export async function tourismReport(db: Queryable, opts: TourismOpts) {
        SELECT 'language' AS dim, language AS key, count(*)::int AS n, sum(group_size)::int AS people FROM g GROUP BY language
        UNION ALL SELECT 'nationality', COALESCE(NULLIF(nationality, ''), 'Not given'), count(*)::int, sum(group_size)::int FROM g GROUP BY 2
        UNION ALL SELECT 'area', a.name, count(*)::int, sum(g.group_size)::int FROM g JOIN areas a ON a.id = g.area_id GROUP BY a.name
-       UNION ALL SELECT 'activity', ga.kind, count(*)::int, sum(ga.people)::int FROM visit_records ga
-                  WHERE ga.record_type = 'activity' AND ga.cancelled_at IS NULL AND ga.created_at > ${since} AND ($3::text IS NULL OR ga.lodge_id = $3) GROUP BY ga.kind`,
+       UNION ALL SELECT 'activity', ga.details->>'kind', count(*)::int, sum((ga.details->>'people')::int)::int FROM visit_records ga
+                  WHERE ga.record_type = 'activity' AND ga.details->>'cancelled_at' IS NULL AND ga.created_at > ${since} AND ($3::text IS NULL OR ga.lodge_id = $3) GROUP BY ga.details->>'kind'`,
       [days, opts.timeZone, lodge],
     ),
     // Tour operators' groups (park-wide; a lodge sees groups its own guests were in).
     db.query(
       `SELECT o.name AS operator, count(*)::int AS groups,
-              count(*) FILTER (WHERE g.entered_at IS NOT NULL)::int AS entered,
-              count(*) FILTER (WHERE g.entry_method = 'face')::int AS by_face,
-              count(*) FILTER (WHERE g.entry_method = 'credentials')::int AS by_badge,
-              count(*) FILTER (WHERE g.entry_method = 'manual')::int AS by_radio,
-              COALESCE(sum(g.declared_count), 0)::int AS declared,
-              count(*) FILTER (WHERE g.status = 'back' AND g.returned_at > g.ends_at + ($4::int * interval '1 minute'))::int AS late
+              count(*) FILTER (WHERE g.starts_at IS NOT NULL)::int AS entered,
+              count(*) FILTER (WHERE g.details->>'entry_method' = 'face')::int AS by_face,
+              count(*) FILTER (WHERE g.details->>'entry_method' = 'credentials')::int AS by_badge,
+              count(*) FILTER (WHERE g.details->>'entry_method' = 'manual')::int AS by_radio,
+              COALESCE(sum((g.details->>'declared_count')::int), 0)::int AS declared,
+              count(*) FILTER (WHERE g.status = 'back' AND g.closed_at > g.ends_at + ($4::int * interval '1 minute'))::int AS late
          FROM visit_records g JOIN visit_records o ON o.record_type = 'tour_operator' AND o.code = g.tour_operator_id
-        WHERE g.record_type = 'tour_group' AND g.day > ${today} - $1::int AND g.day <= ${today} AND g.status <> 'cancelled'
+        WHERE g.record_type = 'tour_group' AND (g.details->>'day')::date > ${today} - $1::int AND (g.details->>'day')::date <= ${today} AND g.status <> 'cancelled'
           AND ($3::text IS NULL OR EXISTS (SELECT 1 FROM visit_records m JOIN tourists t ON t.id = m.tourist_id
                                            WHERE m.record_type = 'tour_group_member' AND m.group_id = g.id AND t.lodge_id = $3))
         GROUP BY o.name ORDER BY groups DESC`,

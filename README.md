@@ -279,7 +279,7 @@ English, Kiswahili, French, German, Italian, Spanish and Chinese (Simplified).
 
 - **First visit** uses the phone's language when it is one of the seven, otherwise English. The globe menu in
   the header switches at any time; signed-in guests' choice is saved to their account, so their SMS switch too.
-- **Alerts and all clears** are written in every language when they are created (`visit_records.content`), so
+- **Alerts and all clears** are written in every language when they are created (`content` in the alert's `visit_records.details`), so
   each guest reads the same alert in their own language, and staff see which language each guest uses.
 - **SMS roll call:** English and Kiswahili guests reply *SAFE* / *HELP* (*SALAMA* / *MSAADA*); the other
   languages reply **1** (safe) or **2** (need help). The words *sûr*, *sicher*, *salvo*, *安全*, *救命* and so on are
@@ -830,7 +830,10 @@ public          dashboard: css/app.css, js/ (ES modules, one per screen), icons.
 ### Database tables
 
 The database has 12 tables. Records that used to sit in many small tables now share three, and a
-`record_type` column says what each row is.
+`record_type` column says what each row is. Those three tables keep their keys, their links to other
+tables and the fields every kind of record shares (a status, a start, an end) as columns. What only one
+kind of record uses, such as the text of an alert or the reason for a gate decision, is in one JSON
+column, `details`.
 
 | Table | Holds |
 | --- | --- |
@@ -847,8 +850,10 @@ The database has 12 tables. Records that used to sit in many small tables now sh
 | `gate_records` | Gate permissions, face profiles, entry attempts, face check sessions, gate open commands, gate controller state |
 | `visit_records` | Traveller alerts, roll calls and answers, night escorts, activities, tour companies, tour groups and their travellers |
 
-`migrations/013_merge_to_12_tables.sql` made this change and moved the existing data across.
-`test/mergeMigration.test.ts` fills the old tables, applies it and checks every row.
+`migrations/013_merge_to_12_tables.sql` merged the tables and moved the existing data across.
+`migrations/014_slim_merged_tables.sql` then moved the single-use fields into `details`, which took the
+three tables from 62, 47 and 30 columns to 23, 15 and 14. `test/mergeMigration.test.ts` fills the old
+tables, applies both and checks every row.
 
 `npm run sim:events` injects a **SYNTHETIC TEST** alert, so you can work on the dashboard and SMS path without
 the vision worker.

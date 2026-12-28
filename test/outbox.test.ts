@@ -71,7 +71,7 @@ describe.skipIf(!available)('SMS outbox (PostgreSQL)', () => {
     const j = await job();
     expect(j.status).toBe('accepted');
     expect(j.attempts).toBe(3);
-    expect((await db.query("SELECT outcome FROM system_records WHERE record_type = 'send_attempt' ORDER BY id")).rows.map((r) => r.outcome)).toEqual([
+    expect((await db.query("SELECT details->>'outcome' AS outcome FROM system_records WHERE record_type = 'send_attempt' ORDER BY id")).rows.map((r) => r.outcome)).toEqual([
       'transient',
       'transient',
       'accepted',
@@ -174,7 +174,7 @@ describe.skipIf(!available)('SMS outbox (PostgreSQL)', () => {
     await new Promise((r) => setTimeout(r, 10));
     await worker(mock).drain();
     expect((await job()).status).toBe('accepted');
-    expect((await db.query("SELECT body FROM system_records WHERE record_type = 'mock_sms'")).rows[0].body).toMatch(/^Safe Savannah TEST SS-001\./);
+    expect((await db.query("SELECT details->>'body' AS body FROM system_records WHERE record_type = 'mock_sms'")).rows[0].body).toMatch(/^Safe Savannah TEST SS-001\./);
   });
 
   it('a missing recipient number fails clearly', async () => {

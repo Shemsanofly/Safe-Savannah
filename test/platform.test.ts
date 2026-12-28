@@ -146,7 +146,7 @@ describe.skipIf(!available)('platform (PostgreSQL)', () => {
     expect(tourists.find((x) => x.to_number === '+255765000202')!.message_body).toMatch(/Simba/);
     expect(tourists.find((x) => x.to_number === '+255765000201')!.message_body).toMatch(/Lion near Tented camp/);
     expect(j.every((x) => /simulated|jaribio/i.test(x.message_body))).toBe(true);
-    const alert = (await db.query("SELECT level, title_en, title_sw FROM visit_records WHERE record_type = 'alert'")).rows[0];
+    const alert = (await db.query("SELECT details->>'level' AS level, details->>'title_en' AS title_en, details->>'title_sw' AS title_sw FROM visit_records WHERE record_type = 'alert'")).rows[0];
     expect(alert).toMatchObject({ level: 'danger' });
     expect(alert.title_en).toMatch(/simulated/);
   });
@@ -201,7 +201,7 @@ describe.skipIf(!available)('platform (PostgreSQL)', () => {
     const sms = new RecordingSms();
     await new OutboxWorker(db, { provider: sms, voice: new SimulatedVoice(db), recipients: new Map(), freshnessSeconds: 300, testMode: true }, silent).drain();
     expect(sms.sent.map((m) => m.to).sort()).toEqual(['+255754000101', '+255765000201']);
-    const calls = (await db.query("SELECT to_number, body AS script FROM system_records WHERE record_type = 'simulated_call'")).rows;
+    const calls = (await db.query("SELECT details->>'to_number' AS to_number, details->>'body' AS script FROM system_records WHERE record_type = 'simulated_call'")).rows;
     expect(calls).toHaveLength(1);
     expect(calls[0].script).toMatch(/Dangerous wildlife/);
     expect((await db.query(`SELECT status, provider FROM notification_jobs WHERE channel = 'voice'`)).rows[0]).toEqual({ status: 'accepted', provider: 'simulated-voice' });

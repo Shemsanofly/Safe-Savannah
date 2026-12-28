@@ -123,8 +123,14 @@ export interface CheckRow {
   completed_at: Date | null; closed_at: Date | null; closed_reason: string | null; demo: boolean;
 }
 
-/** Roll calls are the visit_records rows with record_type 'roll_call'; each guest's answer is a 'roll_call_response' row. */
-const CHECK_COLUMNS = 'id, lodge_id, event_id, reason, started_by, started_at, completed_at, closed_at, closed_reason, demo, reason_i18n';
+/**
+ * Roll calls are the visit_records rows with record_type 'roll_call'; each guest's answer is a
+ * 'roll_call_response' row. starts_at is when the roll call started; its reason, who started it and
+ * when everyone had answered are in details.
+ */
+const CHECK_COLUMNS = `id, lodge_id, event_id, details->>'reason' AS reason, details->>'started_by' AS started_by, starts_at AS started_at,
+  (details->>'completed_at')::timestamptz AS completed_at, closed_at, details->>'closed_reason' AS closed_reason, (details->>'demo')::boolean AS demo,
+  details->'reason_i18n' AS reason_i18n`;
 
 /** Roll-call reason in every guest language (English is also what staff see). */
 export type Reasons = Record<Lang, string>;
@@ -155,8 +161,9 @@ export async function startRollCall(
   }
   const check = (
     await c.query<CheckRow>(
-      `INSERT INTO visit_records (record_type, lodge_id, event_id, reason, reason_i18n, started_by, started_at, demo)
-       VALUES ('roll_call',$1,$2,$3,$4,$5,now(),$6) RETURNING ${CHECK_COLUMNS}`,
+      `INSERT INTO visit_records (record_type, lodge_id, event_id, starts_at, details)
+       VALUES ('roll_call',$1,$2,now(),jsonb_build_object('reason',$3::text,'reason_i18n',$4::jsonb,'started_by',$5::text,'demo',$6::boolean))
+       RETURNING ${CHECK_COLUMNS}`,
       [lodge.id, args.eventId, args.reason.en, JSON.stringify(args.reason), args.startedBy, !!args.demo || lodge.demo],
     )
   ).rows[0]!;
@@ -230,7 +237,8 @@ export async function respondToRollCall(
     if (!chk) throw new DomainError(404, 'not_found', 'Roll call not found');
     if (chk.closed_at) throw new DomainError(409, 'closed', 'This roll call has ended');
     const r = await c.query(
-      `UPDATE visit_records SET status = $3, channel = $4, responded_at = now(), marked_by = $5, sos_event_id = COALESCE($6, sos_event_id)
+      `UPDATE visit_records SET status = $3, sos_event_id = COALESCE($6, sos_event_id),
+              details = (details - 'marked_by') || jsonb_strip_nulls(jsonb_build_object('channel', $4::text, 'responded_at', now(), 'marked_by', $5::text))
         WHERE record_type = 'roll_call_response' AND check_id = $1 AND tourist_id = $2`,
       [args.checkId, args.touristId, args.status, args.channel, args.markedBy ?? null, args.sosEventId ?? null],
     );
@@ -244,7 +252,7 @@ export async function respondToRollCall(
     ).rows[0]!;
     const complete = counts.pending === 0;
     if (complete && !chk.completed_at) {
-      await c.query("UPDATE visit_records SET completed_at = now() WHERE record_type = 'roll_call' AND id = $1", [args.checkId]);
+      await c.query("UPDATE visit_records SET details = details || jsonb_build_object('completed_at', now()) WHERE record_type = 'roll_call' AND id = $1", [args.checkId]);
       if (chk.event_id) {
         const lodge = await getLodge(c, chk.lodge_id);
         await c.query(`INSERT INTO system_records (record_type, event_id, actor, action, note) VALUES ('event_action', $1, 'system:lodge', 'note', $2)`, [
@@ -257,7 +265,7 @@ export async function respondToRollCall(
 }
 
 export async function closeRollCall(db: Queryable, checkId: number, lodgeId: string): Promise<void> {
-  const r = await db.query(`UPDATE visit_records SET closed_at = now(), closed_reason = 'host' WHERE record_type = 'roll_call' AND id = $1 AND lodge_id = $2 AND closed_at IS NULL`, [checkId, lodgeId]);
+  const r = await db.query(`UPDATE visit_records SET closed_at = now(), details = details || '{"closed_reason": "host"}' WHERE record_type = 'roll_call' AND id = $1 AND lodge_id = $2 AND closed_at IS NULL`, [checkId, lodgeId]);
   if (!r.rowCount) throw new DomainError(404, 'not_found', 'No open roll call to end');
 }
 
@@ -265,9 +273,9 @@ export async function closeRollCall(db: Queryable, checkId: number, lodgeId: str
 export async function touristChecks(db: Queryable, touristId: number) {
   return (
     await db.query<{ id: number; lodge_name: string; reason: string; reason_i18n: Reasons | null; started_at: Date; status: string; event_id: number | null; sos_event_id: number | null }>(
-      `SELECT g.id, l.name AS lodge_name, g.reason, g.reason_i18n, g.started_at, r.status, g.event_id, r.sos_event_id
+      `SELECT g.id, l.name AS lodge_name, g.details->>'reason' AS reason, g.details->'reason_i18n' AS reason_i18n, g.starts_at AS started_at, r.status, g.event_id, r.sos_event_id
          FROM visit_records r JOIN visit_records g ON g.record_type = 'roll_call' AND g.id = r.check_id JOIN lodges l ON l.id = g.lodge_id
-        WHERE r.record_type = 'roll_call_response' AND r.tourist_id = $1 AND g.closed_at IS NULL ORDER BY g.started_at DESC`,
+        WHERE r.record_type = 'roll_call_response' AND r.tourist_id = $1 AND g.closed_at IS NULL ORDER BY g.starts_at DESC`,
       [touristId],
     )
   ).rows.map((x) => ({ ...x, id: Number(x.id) }));
@@ -280,7 +288,7 @@ export async function openCheckForPhone(db: Queryable, phone: string) {
       `SELECT g.id AS check_id, t.id AS tourist_id, g.event_id, l.name AS lodge_name, t.language
          FROM tourists t JOIN visit_records r ON r.record_type = 'roll_call_response' AND r.tourist_id = t.id
          JOIN visit_records g ON g.record_type = 'roll_call' AND g.id = r.check_id JOIN lodges l ON l.id = g.lodge_id
-        WHERE t.phone = $1 AND t.active AND g.closed_at IS NULL ORDER BY g.started_at DESC LIMIT 1`,
+        WHERE t.phone = $1 AND t.active AND g.closed_at IS NULL ORDER BY g.starts_at DESC LIMIT 1`,
       [phone],
     )
   ).rows[0] ?? null;
@@ -294,7 +302,7 @@ export async function lodgeConsole(db: Queryable, lodgeId: string) {
     inHouseGuests(db, lodgeId),
     db.query<CheckRow & { event_ref?: string }>(
       `SELECT ${CHECK_COLUMNS} FROM visit_records WHERE record_type = 'roll_call' AND lodge_id = $1 AND (closed_at IS NULL OR closed_at > now() - interval '3 hours')
-        ORDER BY closed_at IS NULL DESC, started_at DESC LIMIT 1`,
+        ORDER BY closed_at IS NULL DESC, starts_at DESC LIMIT 1`,
       [lodgeId],
     ),
     db.query<{ id: number; kind: string; status: string; risk_level: string | null; title: string | null; zone_label: string | null; opened_at: Date; source: string; demo: boolean; at_property: boolean; responder: string | null; safety_zone_id: number | null }>(
@@ -314,7 +322,7 @@ export async function lodgeConsole(db: Queryable, lodgeId: string) {
       [lodgeId],
     ),
     db.query(
-      `SELECT title_en AS title, created_at FROM visit_records WHERE record_type = 'alert' AND area_id = $1 AND level = 'clear' AND created_at > now() - interval '3 hours'
+      `SELECT details->>'title_en' AS title, created_at FROM visit_records WHERE record_type = 'alert' AND area_id = $1 AND details->>'level' = 'clear' AND created_at > now() - interval '3 hours'
         ORDER BY created_at DESC LIMIT 1`,
       [lodge.area_id],
     ),
@@ -324,7 +332,8 @@ export async function lodgeConsole(db: Queryable, lodgeId: string) {
   if (chk) {
     const responses = (
       await db.query<{ tourist_id: number; status: string; channel: string | null; responded_at: Date | null; marked_by: string | null; sos_event_id: number | null }>(
-        "SELECT tourist_id, status, channel, responded_at, marked_by, sos_event_id FROM visit_records WHERE record_type = 'roll_call_response' AND check_id = $1",
+        `SELECT tourist_id, status, details->>'channel' AS channel, (details->>'responded_at')::timestamptz AS responded_at, details->>'marked_by' AS marked_by, sos_event_id
+           FROM visit_records WHERE record_type = 'roll_call_response' AND check_id = $1`,
         [chk.id],
       )
     ).rows;
@@ -366,9 +375,9 @@ export async function issueAllClear(db: Db, eventId: number, opts: MsgOpts): Pro
       )
     ).rows[0];
     if (!e || e.kind === 'sos' || (e.status !== 'closed' && e.status !== 'false_alert')) return { issued: false, sms: 0, rollCallsClosed: 0 };
-    const closed = await c.query(`UPDATE visit_records SET closed_at = now(), closed_reason = 'all_clear' WHERE record_type = 'roll_call' AND event_id = $1 AND closed_at IS NULL`, [eventId]);
-    const warned = (await c.query<{ place: string | null }>(`SELECT place FROM visit_records WHERE record_type = 'alert' AND event_id = $1 AND level <> 'clear' ORDER BY id LIMIT 1`, [eventId])).rows[0];
-    const already = (await c.query(`SELECT 1 FROM visit_records WHERE record_type = 'alert' AND event_id = $1 AND level = 'clear'`, [eventId])).rowCount;
+    const closed = await c.query(`UPDATE visit_records SET closed_at = now(), details = details || '{"closed_reason": "all_clear"}' WHERE record_type = 'roll_call' AND event_id = $1 AND closed_at IS NULL`, [eventId]);
+    const warned = (await c.query<{ place: string | null }>(`SELECT details->>'place' AS place FROM visit_records WHERE record_type = 'alert' AND event_id = $1 AND details->>'level' <> 'clear' ORDER BY id LIMIT 1`, [eventId])).rows[0];
+    const already = (await c.query(`SELECT 1 FROM visit_records WHERE record_type = 'alert' AND event_id = $1 AND details->>'level' = 'clear'`, [eventId])).rowCount;
     if (!warned || already || !e.area_id) return { issued: false, sms: 0, rollCallsClosed: closed.rowCount ?? 0 };
 
     const place = warned.place ?? e.zone_label ?? 'the area';
@@ -376,8 +385,11 @@ export async function issueAllClear(db: Db, eventId: number, opts: MsgOpts): Pro
     const simulated = e.source !== 'inference';
     const content = allClearContent(place, simulated, falseAlarm);
     await c.query(
-      `INSERT INTO visit_records (record_type, area_id, event_id, level, title_en, title_sw, body_en, body_sw, actions_en, actions_sw, content, place, expires_at, demo)
-       VALUES ('alert',$1,$2,'clear',$3,$4,$5,$6,'[]','[]',$7,$8, now() + interval '6 hours', $9)`,
+      `INSERT INTO visit_records (record_type, area_id, event_id, ends_at, details)
+       VALUES ('alert',$1,$2, now() + interval '6 hours',
+         jsonb_strip_nulls(jsonb_build_object('level','clear','title_en',$3::text,'title_sw',$4::text,'body_en',$5::text,'body_sw',$6::text,
+           'place',$8::text,'demo',$9::boolean))
+         || jsonb_build_object('actions_en','[]'::jsonb,'actions_sw','[]'::jsonb,'content',$7::jsonb))`,
       [e.area_id, eventId, content.en.title, content.sw.title, content.en.body, content.sw.body, JSON.stringify(content), place, e.demo],
     );
     // SMS everyone who was messaged about this incident (warnings and roll calls).

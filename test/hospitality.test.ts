@@ -168,7 +168,7 @@ describe.skipIf(!available)('hospitality (PostgreSQL)', () => {
     const pulse = (await app.inject({ method: 'GET', url: '/api/lodge/pulse', headers: { cookie: host } })).json();
     expect(pulse.rollCall).toEqual({ total: 2, safe: 1, help: 0, pending: 1 });
     expect((await app.inject({ method: 'POST', url: `/api/lodge/checks/${id}/close`, headers: { ...json, cookie: host }, payload: {} })).json()).toEqual({ ok: true });
-    expect((await db.query("SELECT closed_reason FROM visit_records WHERE record_type = 'roll_call' AND id = $1", [id])).rows[0].closed_reason).toBe('host');
+    expect((await db.query("SELECT details->>'closed_reason' AS closed_reason FROM visit_records WHERE record_type = 'roll_call' AND id = $1", [id])).rows[0].closed_reason).toBe('host');
 
     const admin = await staff('admin1', '1111');
     const adminDesk = (await app.inject({ method: 'GET', url: '/api/lodge?lodge=tented-camp-lodge', headers: { cookie: admin } })).json();
@@ -204,14 +204,15 @@ describe.skipIf(!available)('hospitality (PostgreSQL)', () => {
     const res = await app.inject({ method: 'POST', url: `/api/incidents/${r.incident!.id}/status`, headers: { ...json, cookie: ranger },
       payload: { status: 'resolved', outcome: 'false_alarm', note: 'It was a hyena shadow' } });
     expect(res.statusCode).toBe(200);
-    const clear = (await db.query(`SELECT level, title_en, body_en FROM visit_records WHERE record_type = 'alert' AND event_id = $1 AND level = 'clear'`, [r.incident!.id])).rows;
+    const clear = (await db.query(`SELECT details->>'level' AS level, details->>'title_en' AS title_en, details->>'body_en' AS body_en FROM visit_records
+        WHERE record_type = 'alert' AND event_id = $1 AND details->>'level' = 'clear'`, [r.incident!.id])).rows;
     expect(clear).toHaveLength(1);
     expect(clear[0].title_en).toMatch(/^All clear near Tented camp/);
     expect(clear[0].body_en).toMatch(/false alarm/);
     const jobs = (await db.query(`SELECT recipient_alias, message_body FROM notification_jobs WHERE event_id = $1 AND kind = 'all_clear' ORDER BY recipient_alias`, [r.incident!.id])).rows;
     expect(jobs.map((j) => j.recipient_alias)).toEqual(['lodge:tented-camp-lodge', 'tourist:1', 'tourist:2', 'tourist:3']);
     expect(jobs.find((j) => j.recipient_alias === 'tourist:2').message_body).toMatch(/Hali ni shwari/);
-    expect((await db.query("SELECT closed_reason FROM visit_records WHERE record_type = 'roll_call'")).rows[0].closed_reason).toBe('all_clear');
+    expect((await db.query("SELECT details->>'closed_reason' AS closed_reason FROM visit_records WHERE record_type = 'roll_call'")).rows[0].closed_reason).toBe('all_clear');
     expect(await issueAllClear(db, r.incident!.id, opts)).toMatchObject({ issued: false });
 
     const emma = await tourist('+255765000201');
@@ -226,11 +227,11 @@ describe.skipIf(!available)('hospitality (PostgreSQL)', () => {
     await app.inject({ method: 'POST', url: `/api/events/${r.incident!.id}/acknowledge`, headers: { ...json, cookie: ranger }, payload: {} });
     const closed = await app.inject({ method: 'POST', url: `/api/events/${r.incident!.id}/actions`, headers: { ...json, cookie: ranger }, payload: { type: 'close', note: 'Lion moved off' } });
     expect(closed.statusCode).toBe(200);
-    expect((await db.query(`SELECT count(*)::int n FROM visit_records WHERE record_type = 'alert' AND level = 'clear'`)).rows[0].n).toBe(1);
+    expect((await db.query(`SELECT count(*)::int n FROM visit_records WHERE record_type = 'alert' AND details->>'level' = 'clear'`)).rows[0].n).toBe(1);
     const emma = await tourist('+255765000201');
     const sos = (await app.inject({ method: 'POST', url: '/api/tourist/sos', headers: { ...json, cookie: emma }, payload: { type: 'medical' } })).json().sos;
     await app.inject({ method: 'POST', url: `/api/incidents/${sos.id}/status`, headers: { ...json, cookie: ranger }, payload: { status: 'resolved', note: 'Treated at camp' } });
-    expect((await db.query(`SELECT count(*)::int n FROM visit_records WHERE record_type = 'alert' AND level = 'clear'`)).rows[0].n).toBe(1);
+    expect((await db.query(`SELECT count(*)::int n FROM visit_records WHERE record_type = 'alert' AND details->>'level' = 'clear'`)).rows[0].n).toBe(1);
   });
 
   it('inbound SMS webhook is token-guarded', async () => {

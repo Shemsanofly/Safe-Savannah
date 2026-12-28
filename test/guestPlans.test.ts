@@ -154,8 +154,9 @@ describe.skipIf(!available)('escorts and activity check-ins (PostgreSQL)', () =>
   });
 
   it('overdue groups show up for the front desk', async () => {
-    await db.query(`INSERT INTO visit_records (record_type, tourist_id, lodge_id, area_id, zone_id, kind, people, starts_at, ends_at, created_by)
-                    VALUES ('activity', 1, 'camp-lodge', 'ser', $1, 'game_drive', 3, now() - interval '4 hours', now() - interval '45 minutes', 'tourist')`, [trailId]);
+    await db.query(`INSERT INTO visit_records (record_type, tourist_id, lodge_id, area_id, zone_id, starts_at, ends_at, details)
+                    VALUES ('activity', 1, 'camp-lodge', 'ser', $1, now() - interval '4 hours', now() - interval '45 minutes',
+                            '{"kind": "game_drive", "people": 3, "created_by": "tourist"}')`, [trailId]);
     const desk = await staff('desk1', '1111');
     expect((await app.inject({ method: 'GET', url: '/api/lodge/pulse', headers: { cookie: desk } })).json().overdue).toBe(1);
     expect((await app.inject({ method: 'GET', url: '/api/lodge', headers: { cookie: desk } })).json().activities[0].status).toBe('overdue');

@@ -136,7 +136,7 @@ describe.skipIf(!available)('HTTP API (PostgreSQL)', () => {
     expect(await ussd('+255711111111', `2*${event.id}*1`)).toMatch(/^END SS-001: you are responding, Asha/);
     const e = (await db.query('SELECT status, acknowledged_by FROM events')).rows[0];
     expect(e).toEqual({ status: 'acknowledged', acknowledged_by: 'duty1' });
-    expect((await db.query(`SELECT channel FROM system_records WHERE record_type = 'event_action' AND action = 'acknowledged'`)).rows[0].channel).toBe('ussd');
+    expect((await db.query(`SELECT details->>'channel' AS channel FROM system_records WHERE record_type = 'event_action' AND action = 'acknowledged'`)).rows[0].channel).toBe('ussd');
     expect(await ussd('+255711111111', `2*${event.id}*1`)).toMatch(/already has a responder/);
   });
 });

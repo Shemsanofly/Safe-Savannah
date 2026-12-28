@@ -80,11 +80,11 @@ export async function loadDashboard(db: Queryable, opts: { recentLimit?: number 
     db.query<ZoneStatusRow>(ZONE_STATUS_QUERY),
     db.query<{ at: Date | null }>(`SELECT max(created_at) AS at FROM system_records WHERE record_type = 'event_action' AND actor NOT LIKE 'system:%'`),
     db.query<{ at: Date; outcome: string; detail: string | null }>(
-      `SELECT created_at AS at, outcome, note AS detail FROM system_records WHERE record_type = 'send_attempt' ORDER BY created_at DESC LIMIT 1`,
+      `SELECT created_at AS at, details->>'outcome' AS outcome, note AS detail FROM system_records WHERE record_type = 'send_attempt' ORDER BY created_at DESC LIMIT 1`,
     ),
     db.query<{ n: string }>(`SELECT count(*) AS n FROM notification_jobs WHERE status IN ('pending', 'retry_wait', 'sending')`),
     db.query<{ id: number; recipient_alias: string; body: string; created_at: Date }>(
-      `SELECT id, recipient_alias, body, created_at FROM system_records WHERE record_type = 'mock_sms' ORDER BY id DESC LIMIT 5`,
+      `SELECT id, details->>'recipient_alias' AS recipient_alias, details->>'body' AS body, created_at FROM system_records WHERE record_type = 'mock_sms' ORDER BY id DESC LIMIT 5`,
     ),
   ]);
   return {
