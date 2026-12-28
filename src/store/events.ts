@@ -43,6 +43,9 @@ export interface EventRow {
   demo: boolean;
 }
 
+/** Incident actions are the system_records rows with record_type 'event_action'. */
+export const EVENT_ACTION_COLUMNS = 'id, event_id, actor, action, channel, note, client_action_id, created_at';
+
 export interface EventActionRow {
   id: number;
   event_id: number;
@@ -125,7 +128,7 @@ export async function openEvent(
       [event.id],
     );
     await c.query(
-      `INSERT INTO event_actions (event_id, actor, action, note) VALUES ($1, 'system:vision', 'opened', $2)`,
+      `INSERT INTO system_records (record_type, event_id, actor, action, note) VALUES ('event_action', $1, 'system:vision', 'opened', $2)`,
       [event.id, `${input.classLabel} ${(input.confidence * 100).toFixed(0)}% in ${input.zoneLabel} (${input.source})`],
     );
     for (const alias of recipientAliases) {
@@ -192,7 +195,7 @@ export async function acknowledgeEvent(db: Db, id: number, actor: string, channe
       [id, actor],
     );
     await c.query(
-      `INSERT INTO event_actions (event_id, actor, action, channel) VALUES ($1, $2, 'acknowledged', $3)`,
+      `INSERT INTO system_records (record_type, event_id, actor, action, channel) VALUES ('event_action', $1, $2, 'acknowledged', $3)`,
       [id, actor, channel],
     );
     return { event: r.rows[0]!, alreadyAcknowledged: false };
@@ -218,7 +221,7 @@ export async function addEventAction(
 ): Promise<{ event: EventRow; action: EventActionRow; duplicate: boolean }> {
   return withTx(db, async (c) => {
     if (input.clientActionId) {
-      const dup = await c.query<EventActionRow>('SELECT * FROM event_actions WHERE client_action_id = $1', [input.clientActionId]);
+      const dup = await c.query<EventActionRow>(`SELECT ${EVENT_ACTION_COLUMNS} FROM system_records WHERE record_type = 'event_action' AND client_action_id = $1`, [input.clientActionId]);
       if (dup.rows[0]) {
         if (dup.rows[0].event_id !== id) throw new DomainError(409, 'client_action_id_reused', 'clientActionId belongs to another event');
         return { event: (await getEvent(c, id))!, action: dup.rows[0], duplicate: true };
@@ -261,8 +264,8 @@ export async function addEventAction(
       }
     }
     const a = await c.query<EventActionRow>(
-      `INSERT INTO event_actions (event_id, actor, action, channel, note, client_action_id)
-       VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+      `INSERT INTO system_records (record_type, event_id, actor, action, channel, note, client_action_id)
+       VALUES ('event_action', $1, $2, $3, $4, $5, $6) RETURNING ${EVENT_ACTION_COLUMNS}`,
       [id, actor, action, channel, note, input.clientActionId ?? null],
     );
     return { event: updated, action: a.rows[0]!, duplicate: false };

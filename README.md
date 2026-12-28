@@ -271,7 +271,7 @@ English, Kiswahili, French, German, Italian, Spanish and Chinese (Simplified).
 
 - **First visit** uses the phone's language when it is one of the seven, otherwise English. The globe menu in
   the header switches at any time; signed-in guests' choice is saved to their account, so their SMS switch too.
-- **Alerts and all clears** are written in every language when they are created (`tourist_alerts.content`), so
+- **Alerts and all clears** are written in every language when they are created (`visit_records.content`), so
   each guest reads the same alert in their own language, and staff see which language each guest uses.
 - **SMS roll call:** English and Kiswahili guests reply *SAFE* / *HELP* (*SALAMA* / *MSAADA*); the other
   languages reply **1** (safe) or **2** (need help). The words *sûr*, *sicher*, *salvo*, *安全*, *救命* and so on are
@@ -508,7 +508,7 @@ map, the incident pages, Detections, the Dashboard (which states the simulated/r
 npm test
 ```
 
-152 tests. `test/platform.test.ts` covers:
+163 tests. `test/platform.test.ts` covers:
 
 - geofencing and the risk engine (species, distance, occupancy, confidence, harmless species);
 - detection → incident → ranger/tourist SMS and voice (atomic, deduplicated, escalation);
@@ -818,6 +818,29 @@ src/cli         operator:add, sim:events, fixtures:synthetic, eval, report:timin
 migrations      SQL schema (applied by `npm run migrate` / on `npm run dev`)
 public          dashboard: css/app.css, js/ (ES modules, one per screen), icons.svg (no build step)
 ```
+
+### Database tables
+
+The database has 12 tables. Records that used to sit in many small tables now share three, and a
+`record_type` column says what each row is.
+
+| Table | Holds |
+| --- | --- |
+| `areas` | Parks and reserves |
+| `safety_zones` | Camps, trails, roads and gates drawn on the map |
+| `cameras` | Cameras and their health, plus the live state of each zone rule (`zone_status`) |
+| `detections` | Every wildlife detection |
+| `events` | Incidents: wildlife alerts and guest SOS |
+| `notification_jobs` | SMS and voice messages waiting to go out or already sent |
+| `operators` | Staff accounts: admins, rangers, front desks, tour offices and guides |
+| `tourists` | Traveller accounts |
+| `lodges` | Partner lodges and camps |
+| `system_records` | Settings, migration history, incident timeline, send attempts, mock SMS, simulated calls, USSD and voice sessions, gate audit trails |
+| `gate_records` | Gate permissions, face profiles, entry attempts, face check sessions, gate open commands, gate controller state |
+| `visit_records` | Traveller alerts, roll calls and answers, night escorts, activities, tour companies, tour groups and their travellers |
+
+`migrations/013_merge_to_12_tables.sql` made this change and moved the existing data across.
+`test/mergeMigration.test.ts` fills the old tables, applies it and checks every row.
 
 `npm run sim:events` injects a **SYNTHETIC TEST** alert, so you can work on the dashboard and SMS path without
 the vision worker.

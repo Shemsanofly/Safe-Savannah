@@ -97,7 +97,7 @@ export function buildIncidentWhere(f: IncidentFilters, opts: { timeZone: string;
       `e.close_reason ILIKE ${like}`,
       `e.acknowledged_by ILIKE ${like}`,
       `e.closed_by ILIKE ${like}`,
-      `EXISTS (SELECT 1 FROM event_actions a WHERE a.event_id = e.id AND (a.note ILIKE ${like} OR a.actor ILIKE ${like}))`,
+      `EXISTS (SELECT 1 FROM system_records a WHERE a.record_type = 'event_action' AND a.event_id = e.id AND (a.note ILIKE ${like} OR a.actor ILIKE ${like}))`,
       `EXISTS (SELECT 1 FROM operators o WHERE o.name ILIKE ${like} AND o.id IN (e.acknowledged_by, e.closed_by))`,
     ];
     const id = parseEventRef(f.q);
@@ -153,7 +153,7 @@ const LIST_SELECT = `
          e.last_seen_at, e.acknowledged_by, ack.name AS acknowledged_by_name, e.acknowledged_at, e.closed_by,
          cl.name AS closed_by_name, e.closed_at, e.close_reason, e.model,
          EXTRACT(EPOCH FROM e.acknowledged_at - e.opened_at)::float8 AS ack_seconds,
-         (SELECT count(*)::int FROM event_actions a WHERE a.event_id = e.id AND a.action = 'handoff') AS handoff_count,
+         (SELECT count(*)::int FROM system_records a WHERE a.record_type = 'event_action' AND a.event_id = e.id AND a.action = 'handoff') AS handoff_count,
          (e.snapshot_path IS NOT NULL) AS has_snapshot,
          COALESCE((SELECT array_agg(j.status ORDER BY j.id) FROM notification_jobs j WHERE j.event_id = e.id), '{}') AS sms_statuses
     FROM events e
@@ -231,13 +231,16 @@ export async function getIncidentDetail(db: Queryable, id: number): Promise<Inci
   if (!event) return null;
   const [actions, jobs, attempts, tourist, detection] = await Promise.all([
     db.query<EventActionRow & { actor_name: string | null }>(
-      `SELECT a.*, o.name AS actor_name FROM event_actions a LEFT JOIN operators o ON o.id = a.actor
-        WHERE a.event_id = $1 ORDER BY a.created_at, a.id`,
+      `SELECT a.id, a.event_id, a.actor, a.action, a.channel, a.note, a.client_action_id, a.created_at, o.name AS actor_name
+         FROM system_records a LEFT JOIN operators o ON o.id = a.actor
+        WHERE a.record_type = 'event_action' AND a.event_id = $1 ORDER BY a.created_at, a.id`,
       [id],
     ),
     db.query<NotificationJobRow>('SELECT * FROM notification_jobs WHERE event_id = $1 ORDER BY id', [id]),
     db.query<NotificationAttemptRow>(
-      `SELECT t.* FROM notification_attempts t JOIN notification_jobs j ON j.id = t.job_id WHERE j.event_id = $1 ORDER BY t.started_at, t.id`,
+      `SELECT t.id, t.job_id, t.started_at, t.created_at AS finished_at, t.outcome, t.http_status, t.note AS detail
+         FROM system_records t JOIN notification_jobs j ON j.id = t.job_id
+        WHERE t.record_type = 'send_attempt' AND j.event_id = $1 ORDER BY t.started_at, t.id`,
       [id],
     ),
     event.tourist_id

@@ -24,7 +24,7 @@ const MENU =
 export async function handleVoice(db: Db, cfg: AppConfig, req: VoiceRequest, opts: { simulated?: boolean; callbackUrl: string }): Promise<string> {
   const xml = await route(db, cfg, req, opts.callbackUrl);
   await db
-    .query('INSERT INTO channel_log (channel, session_id, phone, input, response, simulated) VALUES ($1,$2,$3,$4,$5,$6)', [
+    .query("INSERT INTO system_records (record_type, channel, session_id, phone, input, response, simulated) VALUES ('channel_session',$1,$2,$3,$4,$5,$6)", [
       'voice', req.sessionId ?? null, req.callerNumber ?? req.destinationNumber ?? null, req.dtmfDigits ?? req.direction ?? null, xml, !!opts.simulated,
     ])
     .catch(() => undefined);

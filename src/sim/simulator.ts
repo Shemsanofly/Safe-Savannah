@@ -113,14 +113,14 @@ export async function randomTick(db: Db, opts: MessagingOpts): Promise<Processed
 }
 
 export async function simulatorPaused(db: Db): Promise<boolean> {
-  const r = await db.query<{ value: boolean }>(`SELECT value FROM app_flags WHERE key = 'simulator_paused'`);
+  const r = await db.query<{ value: boolean }>(`SELECT value FROM system_records WHERE record_type = 'setting' AND key = 'simulator_paused'`);
   return r.rows[0]?.value === true;
 }
 
 export async function setSimulatorPaused(db: Db, paused: boolean): Promise<void> {
   await db.query(
-    `INSERT INTO app_flags (key, value, updated_at) VALUES ('simulator_paused', $1::jsonb, now())
-     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
+    `INSERT INTO system_records (record_type, key, value, updated_at) VALUES ('setting', 'simulator_paused', $1::jsonb, now())
+     ON CONFLICT (record_type, key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
     [JSON.stringify(paused)],
   );
 }

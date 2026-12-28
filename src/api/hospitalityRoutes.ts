@@ -150,7 +150,7 @@ export async function registerHospitalityRoutes(
   app.post('/api/lodge/checks/:id/responses/:touristId', { preHandler: requireStaff }, async (req) => {
     const lodge = await lodgeFor(req);
     const { id, touristId } = z.object({ id: z.coerce.number().int().positive(), touristId: z.coerce.number().int().positive() }).parse(req.params);
-    const own = await db.query('SELECT 1 FROM guest_checks WHERE id = $1 AND lodge_id = $2', [id, lodge.id]);
+    const own = await db.query("SELECT 1 FROM visit_records WHERE record_type = 'roll_call' AND id = $1 AND lodge_id = $2", [id, lodge.id]);
     if (!own.rowCount) throw new DomainError(404, 'not_found', 'Roll call not found');
     // The front desk can confirm a guest is safe after seeing or calling them; "needs help" comes from the guest or a ranger.
     z.object({ status: z.literal('safe') }).parse(req.body);

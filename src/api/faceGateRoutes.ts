@@ -48,7 +48,7 @@ export async function registerFaceGateRoutes(app: FastifyInstance, cfg: AppConfi
     if (cfg.GATE_CONTROLLER_MODE !== 'simulated' || !cfg.DEMO_CONTROLS) throw new DomainError(403, 'demo_disabled', 'The photo demonstration is disabled for a physical gate.');
     let input = body.image;
     if (!input && body.staffId) {
-      if (!(await db.query('SELECT staff_id FROM staff_face_profiles WHERE staff_id=$1 AND active', [body.staffId])).rowCount) throw new DomainError(404, 'not_enrolled', 'That staff member has no active reference photo.');
+      if (!(await db.query("SELECT staff_id FROM gate_records WHERE record_type='face_profile' AND staff_id=$1 AND active", [body.staffId])).rowCount) throw new DomainError(404, 'not_enrolled', 'That staff member has no active reference photo.');
       const jpeg = await readFile(demoFacePortraitPath(cfg.DATA_DIR, body.staffId)).catch(() => null);
       if (!jpeg) throw new DomainError(404, 'portrait_missing', 'Upload this staff member’s reference photo first.');
       input = jpeg.toString('base64');
@@ -68,7 +68,7 @@ export async function registerFaceGateRoutes(app: FastifyInstance, cfg: AppConfi
   });
   app.get('/api/gate/face/:staffId/portrait', { preHandler: guards.requireAdmin }, async (req, reply) => {
     const { staffId } = z.object({ staffId: z.string().regex(OPERATOR_ID_RE) }).parse(req.params);
-    const profile = await db.query('SELECT staff_id FROM staff_face_profiles WHERE staff_id=$1 AND active', [staffId]);
+    const profile = await db.query("SELECT staff_id FROM gate_records WHERE record_type='face_profile' AND staff_id=$1 AND active", [staffId]);
     if (!profile.rowCount) return reply.code(404).send({ error: 'not_found' });
     const bytes = await readFile(demoFacePortraitPath(cfg.DATA_DIR, staffId)).catch(() => null);
     if (!bytes) return reply.code(404).send({ error: 'not_found' });

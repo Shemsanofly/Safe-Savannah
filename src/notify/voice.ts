@@ -46,7 +46,7 @@ export class SimulatedVoice implements VoiceProvider {
   readonly name = 'simulated-voice';
   constructor(private readonly db: Db) {}
   async call(c: VoiceCall): Promise<SendOutcome> {
-    const r = await this.db.query<{ id: number }>('INSERT INTO simulated_calls (job_id, to_number, script) VALUES ($1, $2, $3) RETURNING id', [c.jobId, c.to, c.script]);
+    const r = await this.db.query<{ id: number }>("INSERT INTO system_records (record_type, job_id, to_number, body) VALUES ('simulated_call', $1, $2, $3) RETURNING id", [c.jobId, c.to, c.script]);
     return { kind: 'accepted', messageId: `SIMCALL-${r.rows[0]!.id}`, providerStatus: 'Simulated call — no phone rang' };
   }
 }

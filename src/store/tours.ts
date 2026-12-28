@@ -10,6 +10,12 @@ import { normalizePhone } from './platform.js';
 
 export const TOUR_OPERATOR_ID_RE = /^[a-z0-9-]{2,40}$/;
 
+// Tour companies, their groups and the travellers in each group are visit_records rows with record_type
+// 'tour_operator', 'tour_group' and 'tour_group_member'. A tour operator's id is kept in the code column.
+const TOUR_OPERATOR_COLUMNS = 'code AS id, name, phone, active, demo, created_at';
+const GROUP_COLUMNS = `id, tour_operator_id, name, guide_id, area_id, zone_id, kind, day, ends_at, status, entered_at, entry_zone_id, entry_method,
+  entry_attempt_id, declared_count, returned_at, created_by, created_at, demo`;
+
 export const TourOperatorInputSchema = z.object({
   id: z.string().trim().toLowerCase().regex(TOUR_OPERATOR_ID_RE, 'Use 2–40 lowercase letters, numbers or dashes'),
   name: z.string().trim().min(2).max(80),
@@ -40,10 +46,11 @@ export async function scopeFor(db: Queryable, op: { id: string; role: string }, 
 export async function listTourOperators(db: Queryable) {
   return (
     await db.query(
-      `SELECT o.*, (SELECT count(*)::int FROM operators g WHERE g.tour_operator_id = o.id AND g.role = 'guide' AND g.active) AS guides,
-              (SELECT count(*)::int FROM operators g WHERE g.tour_operator_id = o.id AND g.role = 'agency' AND g.active) AS desks,
-              (SELECT count(*)::int FROM tour_groups t WHERE t.tour_operator_id = o.id AND t.status <> 'cancelled' AND t.day > current_date - 30) AS groups_30d
-         FROM tour_operators o ORDER BY o.active DESC, o.name`,
+      `SELECT ${TOUR_OPERATOR_COLUMNS.split(', ').map((c) => `o.${c}`).join(', ')},
+              (SELECT count(*)::int FROM operators g WHERE g.tour_operator_id = o.code AND g.role = 'guide' AND g.active) AS guides,
+              (SELECT count(*)::int FROM operators g WHERE g.tour_operator_id = o.code AND g.role = 'agency' AND g.active) AS desks,
+              (SELECT count(*)::int FROM visit_records t WHERE t.record_type = 'tour_group' AND t.tour_operator_id = o.code AND t.status <> 'cancelled' AND t.day > current_date - 30) AS groups_30d
+         FROM visit_records o WHERE o.record_type = 'tour_operator' ORDER BY o.active DESC, o.name`,
     )
   ).rows;
 }
@@ -51,7 +58,8 @@ export async function listTourOperators(db: Queryable) {
 export async function createTourOperator(db: Queryable, input: z.infer<typeof TourOperatorInputSchema>) {
   const phone = input.phone ? normalizePhone(input.phone) : null;
   if (input.phone && !phone) throw new DomainError(400, 'invalid_phone', 'Enter the phone number with its country code');
-  const r = await db.query(`INSERT INTO tour_operators (id, name, phone) VALUES ($1,$2,$3) ON CONFLICT (id) DO NOTHING RETURNING *`, [input.id, input.name, phone]);
+  const r = await db.query(`INSERT INTO visit_records (record_type, code, name, phone, active, demo) VALUES ('tour_operator',$1,$2,$3,true,false)
+     ON CONFLICT (code) DO NOTHING RETURNING ${TOUR_OPERATOR_COLUMNS}`, [input.id, input.name, phone]);
   if (!r.rowCount) throw new DomainError(409, 'exists', 'A tour operator with this ID already exists');
   return r.rows[0];
 }
@@ -66,7 +74,8 @@ const GROUP_SELECT = `SELECT g.id, g.tour_operator_id, g.name, g.guide_id, g.are
     g.status, g.entered_at, g.entry_zone_id, g.entry_method, g.declared_count, g.returned_at, g.created_at, g.demo,
     o.name AS operator_name, a.name AS area_name, gd.name AS guide_name, gd.phone AS guide_phone,
     z.name AS zone_name, ez.name AS entry_zone_name
-  FROM tour_groups g JOIN tour_operators o ON o.id = g.tour_operator_id JOIN areas a ON a.id = g.area_id
+  FROM visit_records g JOIN visit_records o ON o.record_type = 'tour_operator' AND o.code = g.tour_operator_id AND g.record_type = 'tour_group'
+  JOIN areas a ON a.id = g.area_id
   LEFT JOIN operators gd ON gd.id = g.guide_id LEFT JOIN safety_zones z ON z.id = g.zone_id LEFT JOIN safety_zones ez ON ez.id = g.entry_zone_id`;
 
 /** "overdue" = in the park more than 30 minutes past the time they should be out. */
@@ -80,10 +89,10 @@ async function membersOf(db: Queryable, groupIds: number[]) {
   const r = await db.query(
     `SELECT m.group_id, t.id, t.name, t.phone, t.language, t.group_size, t.nationality, l.name AS lodge_name,
             (SELECT e.id FROM events e WHERE e.tourist_id = t.id AND e.kind = 'sos' AND e.status IN ('open','acknowledged') ORDER BY e.opened_at DESC LIMIT 1) AS open_sos_id,
-            (SELECT r.status FROM guest_check_responses r JOIN guest_checks c ON c.id = r.check_id
-              WHERE r.tourist_id = t.id AND c.closed_at IS NULL ORDER BY c.started_at DESC LIMIT 1) AS roll_call
-       FROM tour_group_members m JOIN tourists t ON t.id = m.tourist_id LEFT JOIN lodges l ON l.id = t.lodge_id
-      WHERE m.group_id = ANY($1::bigint[]) AND m.left_at IS NULL ORDER BY t.name`,
+            (SELECT r.status FROM visit_records r JOIN visit_records c ON c.record_type = 'roll_call' AND c.id = r.check_id
+              WHERE r.record_type = 'roll_call_response' AND r.tourist_id = t.id AND c.closed_at IS NULL ORDER BY c.started_at DESC LIMIT 1) AS roll_call
+       FROM visit_records m JOIN tourists t ON t.id = m.tourist_id LEFT JOIN lodges l ON l.id = t.lodge_id
+      WHERE m.record_type = 'tour_group_member' AND m.group_id = ANY($1::bigint[]) AND m.left_at IS NULL ORDER BY t.name`,
     [groupIds],
   );
   const by = new Map<number, unknown[]>();
@@ -131,15 +140,15 @@ export async function toursConsole(db: Queryable, scope: TourScope, timeZone: st
       }))
     : [];
   const operators = scope.operatorId
-    ? (await db.query('SELECT id, name, phone FROM tour_operators WHERE id = $1', [scope.operatorId])).rows
-    : (await db.query('SELECT id, name, phone FROM tour_operators WHERE active ORDER BY name')).rows;
+    ? (await db.query("SELECT code AS id, name, phone FROM visit_records WHERE record_type = 'tour_operator' AND code = $1", [scope.operatorId])).rows
+    : (await db.query("SELECT code AS id, name, phone FROM visit_records WHERE record_type = 'tour_operator' AND active ORDER BY name")).rows;
   const guides = (
     await db.query(
       `SELECT o.id, o.name, o.phone, o.tour_operator_id,
-              (SELECT array_agg(p.zone_id) FROM staff_gate_permissions p WHERE p.staff_id = o.id AND p.active AND (p.expires_at IS NULL OR p.expires_at > now())) AS gate_zones,
-              (SELECT array_agg(z.name ORDER BY z.name) FROM staff_gate_permissions p JOIN safety_zones z ON z.id = p.zone_id
-                WHERE p.staff_id = o.id AND p.active AND (p.expires_at IS NULL OR p.expires_at > now())) AS gate_zone_names,
-              EXISTS (SELECT 1 FROM staff_face_profiles f WHERE f.staff_id = o.id AND f.active) AS face_enrolled
+              (SELECT array_agg(p.zone_id) FROM gate_records p WHERE p.record_type = 'permission' AND p.staff_id = o.id AND p.active AND (p.expires_at IS NULL OR p.expires_at > now())) AS gate_zones,
+              (SELECT array_agg(z.name ORDER BY z.name) FROM gate_records p JOIN safety_zones z ON z.id = p.zone_id
+                WHERE p.record_type = 'permission' AND p.staff_id = o.id AND p.active AND (p.expires_at IS NULL OR p.expires_at > now())) AS gate_zone_names,
+              EXISTS (SELECT 1 FROM gate_records f WHERE f.record_type = 'face_profile' AND f.staff_id = o.id AND f.active) AS face_enrolled
          FROM operators o WHERE o.active AND o.role = 'guide' AND ($1::text IS NULL OR o.tour_operator_id = $1) ORDER BY o.name`,
       [scope.operatorId],
     )
@@ -154,7 +163,8 @@ export async function toursConsole(db: Queryable, scope: TourScope, timeZone: st
 async function loadGroup(db: Queryable, id: number, scope: TourScope, lock = false) {
   const g = (
     await db.query<GroupRow>(
-      `SELECT * FROM tour_groups WHERE id = $1 AND ($2::text IS NULL OR tour_operator_id = $2) AND ($3::text IS NULL OR guide_id = $3)${lock ? ' FOR UPDATE' : ''}`,
+      `SELECT ${GROUP_COLUMNS} FROM visit_records WHERE record_type = 'tour_group' AND id = $1
+          AND ($2::text IS NULL OR tour_operator_id = $2) AND ($3::text IS NULL OR guide_id = $3)${lock ? ' FOR UPDATE' : ''}`,
       [id, scope.operatorId, scope.guideId],
     )
   ).rows[0];
@@ -192,12 +202,12 @@ export async function createGroup(db: Queryable, scope: TourScope, actor: string
   const { found, missing } = await touristsByPhone(db, [...new Set(input.members)]);
   const g = (
     await db.query<{ id: string }>(
-      `INSERT INTO tour_groups (tour_operator_id, name, guide_id, area_id, zone_id, kind, day, ends_at, created_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7::date,($7::date + $8::time) AT TIME ZONE $9,$10) RETURNING id`,
+      `INSERT INTO visit_records (record_type, tour_operator_id, name, guide_id, area_id, zone_id, kind, day, ends_at, status, created_by, demo)
+       VALUES ('tour_group',$1,$2,$3,$4,$5,$6,$7::date,($7::date + $8::time) AT TIME ZONE $9,'planned',$10,false) RETURNING id`,
       [operatorId, input.name, input.guide_id || null, input.area_id, input.zone_id || null, input.kind, input.day, input.back_by, timeZone, actor],
     )
   ).rows[0]!;
-  for (const t of found) await db.query('INSERT INTO tour_group_members (group_id, tourist_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [g.id, t.id]);
+  for (const t of found) await db.query("INSERT INTO visit_records (record_type, group_id, tourist_id) VALUES ('tour_group_member',$1,$2) ON CONFLICT DO NOTHING", [g.id, t.id]);
   return { id: Number(g.id), added: found.length, missing };
 }
 
@@ -207,15 +217,15 @@ export async function addMember(db: Queryable, scope: TourScope, groupId: number
   const { found } = await touristsByPhone(db, [phoneRaw]);
   if (!found.length) throw new DomainError(404, 'no_traveller', 'No traveller has registered with that number. Ask them to sign up in the Safe Savannah app first.');
   await db.query(
-    `INSERT INTO tour_group_members (group_id, tourist_id) VALUES ($1,$2)
-     ON CONFLICT (group_id, tourist_id) DO UPDATE SET left_at = NULL, added_at = now()`,
+    `INSERT INTO visit_records (record_type, group_id, tourist_id) VALUES ('tour_group_member',$1,$2)
+     ON CONFLICT (group_id, tourist_id) WHERE record_type = 'tour_group_member' DO UPDATE SET left_at = NULL, created_at = now()`,
     [groupId, found[0]!.id],
   );
 }
 
 export async function removeMember(db: Queryable, scope: TourScope, groupId: number, touristId: number) {
   await loadGroup(db, groupId, scope);
-  await db.query('DELETE FROM tour_group_members WHERE group_id = $1 AND tourist_id = $2', [groupId, touristId]);
+  await db.query("DELETE FROM visit_records WHERE record_type = 'tour_group_member' AND group_id = $1 AND tourist_id = $2", [groupId, touristId]);
 }
 
 /**
@@ -230,27 +240,27 @@ async function enterPark(
   const zone = (await db.query<{ area_id: string }>('SELECT area_id FROM safety_zones WHERE id = $1', [entry.zoneId])).rows[0];
   if (!zone) throw new DomainError(400, 'unknown_place', 'Unknown place');
   await db.query(
-    `UPDATE tour_groups SET status = 'in_park', entered_at = now(), entry_zone_id = $2, entry_method = $3, entry_attempt_id = $4, declared_count = $5
-      WHERE id = $1`,
+    `UPDATE visit_records SET status = 'in_park', entered_at = now(), entry_zone_id = $2, entry_method = $3, entry_attempt_id = $4, declared_count = $5
+      WHERE record_type = 'tour_group' AND id = $1`,
     [g.id, entry.zoneId, entry.method, entry.attemptId, entry.declared],
   );
   const members = (
     await db.query<{ id: string; lodge_id: string | null }>(
-      `SELECT t.id, t.lodge_id FROM tour_group_members m JOIN tourists t ON t.id = m.tourist_id
-        WHERE m.group_id = $1 AND m.left_at IS NULL
-          AND NOT EXISTS (SELECT 1 FROM guest_activities a WHERE a.tourist_id = t.id AND a.returned_at IS NULL AND a.cancelled_at IS NULL
+      `SELECT t.id, t.lodge_id FROM visit_records m JOIN tourists t ON t.id = m.tourist_id
+        WHERE m.record_type = 'tour_group_member' AND m.group_id = $1 AND m.left_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM visit_records a WHERE a.record_type = 'activity' AND a.tourist_id = t.id AND a.returned_at IS NULL AND a.cancelled_at IS NULL
                           AND a.ends_at > now() - interval '12 hours')
         ORDER BY t.id`,
       [g.id],
     )
   ).rows;
-  const memberCount = Number((await db.query<{ n: string }>('SELECT count(*) AS n FROM tour_group_members WHERE group_id = $1 AND left_at IS NULL', [g.id])).rows[0]!.n);
+  const memberCount = Number((await db.query<{ n: string }>("SELECT count(*) AS n FROM visit_records WHERE record_type = 'tour_group_member' AND group_id = $1 AND left_at IS NULL", [g.id])).rows[0]!.n);
   const extra = Math.max(0, (entry.declared ?? 0) - memberCount);
   const endsAt = new Date(g.ends_at).getTime() > Date.now() + 15 * 60_000 ? new Date(g.ends_at) : new Date(Date.now() + 3 * 3_600_000);
   const insert = (touristId: number | null, lodgeId: string | null, people: number) =>
     db.query(
-      `INSERT INTO guest_activities (tourist_id, lodge_id, area_id, zone_id, kind, people, ends_at, created_by, tour_group_id)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      `INSERT INTO visit_records (record_type, tourist_id, lodge_id, area_id, zone_id, kind, people, starts_at, ends_at, created_by, tour_group_id)
+       VALUES ('activity',$1,$2,$3,$4,$5,$6,now(),$7,$8,$9)`,
       [touristId, lodgeId, zone.area_id, entry.zoneId, g.kind, Math.min(60, people), endsAt, entry.actor, g.id],
     );
   if (members.length) {
@@ -272,7 +282,7 @@ export async function recordGuideEntry(
   try {
     const g = (
       await db.query<GroupRow>(
-        `SELECT * FROM tour_groups WHERE guide_id = $1 AND status = 'planned' AND day = (now() AT TIME ZONE $2)::date
+        `SELECT ${GROUP_COLUMNS} FROM visit_records WHERE record_type = 'tour_group' AND guide_id = $1 AND status = 'planned' AND day = (now() AT TIME ZONE $2)::date
           ORDER BY (zone_id = $3) DESC NULLS LAST, ends_at LIMIT 1 FOR UPDATE`,
         [e.staffId, e.timeZone, e.zoneId],
       )
@@ -282,8 +292,8 @@ export async function recordGuideEntry(
       return null;
     }
     await enterPark(db, g, { zoneId: e.zoneId, method: e.method, attemptId: e.attemptId, declared: e.declared, actor: `gate:${e.staffId}` });
-    const registered = Number((await db.query<{ n: string }>('SELECT count(*) AS n FROM tour_group_members WHERE group_id = $1 AND left_at IS NULL', [g.id])).rows[0]!.n);
-    const operator = (await db.query<{ name: string }>('SELECT name FROM tour_operators WHERE id = $1', [g.tour_operator_id])).rows[0];
+    const registered = Number((await db.query<{ n: string }>("SELECT count(*) AS n FROM visit_records WHERE record_type = 'tour_group_member' AND group_id = $1 AND left_at IS NULL", [g.id])).rows[0]!.n);
+    const operator = (await db.query<{ name: string }>("SELECT name FROM visit_records WHERE record_type = 'tour_operator' AND code = $1", [g.tour_operator_id])).rows[0];
     await db.query('RELEASE SAVEPOINT tour_entry');
     return { id: Number(g.id), name: g.name, operator: operator?.name ?? '', registered, declared: e.declared };
   } catch {
@@ -307,9 +317,9 @@ export async function finishGroup(db: Queryable, scope: TourScope, groupId: numb
   const g = await loadGroup(db, groupId, scope, true);
   if (how === 'back' && g.status !== 'in_park') throw new DomainError(409, 'not_in_park', 'Only a group in the park can be marked back.');
   if (how === 'cancelled' && g.status !== 'planned') throw new DomainError(409, 'not_planned', 'Only a planned group can be cancelled.');
-  await db.query(`UPDATE tour_groups SET status = $2, returned_at = CASE WHEN $2 = 'back' THEN now() ELSE returned_at END WHERE id = $1`, [groupId, how]);
+  await db.query(`UPDATE visit_records SET status = $2, returned_at = CASE WHEN $2 = 'back' THEN now() ELSE returned_at END WHERE record_type = 'tour_group' AND id = $1`, [groupId, how]);
   if (how === 'back') {
-    await db.query(`UPDATE guest_activities SET returned_at = now() WHERE tour_group_id = $1 AND returned_at IS NULL AND cancelled_at IS NULL`, [groupId]);
+    await db.query(`UPDATE visit_records SET returned_at = now() WHERE record_type = 'activity' AND tour_group_id = $1 AND returned_at IS NULL AND cancelled_at IS NULL`, [groupId]);
   }
 }
 
@@ -317,7 +327,7 @@ export async function finishGroup(db: Queryable, scope: TourScope, groupId: numb
 export async function touristTourGroup(db: Queryable, touristId: number, timeZone: string) {
   const g = (
     await db.query<GroupRow & Record<string, unknown>>(
-      `${GROUP_SELECT} JOIN tour_group_members m ON m.group_id = g.id AND m.tourist_id = $1 AND m.left_at IS NULL
+      `${GROUP_SELECT} JOIN visit_records m ON m.record_type = 'tour_group_member' AND m.group_id = g.id AND m.tourist_id = $1 AND m.left_at IS NULL
         WHERE (g.status IN ('planned','in_park') AND g.day >= (now() AT TIME ZONE $2)::date - 1)
            OR (g.status = 'back' AND g.returned_at > now() - interval '2 hours')
         ORDER BY g.status = 'in_park' DESC, g.day, g.ends_at LIMIT 1`,
@@ -333,7 +343,7 @@ export async function touristTourGroup(db: Queryable, touristId: number, timeZon
 }
 
 export async function leaveGroup(db: Queryable, touristId: number, groupId: number) {
-  const r = await db.query('UPDATE tour_group_members SET left_at = now() WHERE group_id = $1 AND tourist_id = $2 AND left_at IS NULL', [groupId, touristId]);
+  const r = await db.query("UPDATE visit_records SET left_at = now() WHERE record_type = 'tour_group_member' AND group_id = $1 AND tourist_id = $2 AND left_at IS NULL", [groupId, touristId]);
   if (!r.rowCount) throw new DomainError(404, 'not_found', 'You are not in this group.');
 }
 
@@ -355,10 +365,11 @@ export async function tourPulse(db: Queryable, scope: TourScope, timeZone: strin
   const r = (
     await db.query(
       `WITH g AS (
-         SELECT * FROM tour_groups WHERE ($1::text IS NULL OR tour_operator_id = $1) AND ($2::text IS NULL OR guide_id = $2)
+         SELECT id, status, ends_at, area_id FROM visit_records WHERE record_type = 'tour_group'
+            AND ($1::text IS NULL OR tour_operator_id = $1) AND ($2::text IS NULL OR guide_id = $2)
             AND (status = 'in_park' OR (status = 'planned' AND day = (now() AT TIME ZONE $3)::date))
        ), m AS (
-         SELECT DISTINCT tm.tourist_id FROM tour_group_members tm JOIN g ON g.id = tm.group_id WHERE tm.left_at IS NULL
+         SELECT DISTINCT tm.tourist_id FROM visit_records tm JOIN g ON g.id = tm.group_id WHERE tm.record_type = 'tour_group_member' AND tm.left_at IS NULL
        )
        SELECT (SELECT count(*)::int FROM g WHERE status = 'in_park') AS in_park,
               (SELECT count(*)::int FROM g WHERE status = 'planned') AS planned,
