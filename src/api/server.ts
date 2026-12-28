@@ -471,13 +471,13 @@ export async function buildApp(cfg: AppConfig, db: Db, opts: { logger?: boolean;
       [
         'ref', 'id', 'status', 'detection_source', 'zone_id', 'zone_label', 'class', 'peak_confidence', 'first_seen_at_utc', 'opened_at_utc',
         'last_seen_at_utc', 'acknowledged_by', 'acknowledged_at_utc', 'seconds_to_acknowledge', 'handoff_count', 'closed_by', 'closed_at_utc',
-        'close_reason', 'sms_statuses', 'model',
+        'close_reason', 'sms_statuses', 'model', 'type', 'title',
       ],
       rows.map((r) => [
-        eventRef(r.id), r.id, r.status, r.source, r.zone_id, r.zone_label, r.class_label, r.confidence.toFixed(3), iso(r.first_seen_at),
+        eventRef(r.id), r.id, r.status, r.source, r.zone_id, r.zone_label, r.class_label, r.confidence === null ? '' : r.confidence.toFixed(3), iso(r.first_seen_at),
         iso(r.opened_at), iso(r.last_seen_at), r.acknowledged_by ?? '', iso(r.acknowledged_at),
         r.ack_seconds === null ? '' : r.ack_seconds.toFixed(1), r.handoff_count, r.closed_by ?? '', iso(r.closed_at), r.close_reason ?? '',
-        r.sms_statuses.join(' '), r.model ?? '',
+        r.sms_statuses.join(' '), r.model ?? '', r.kind, r.title ?? '',
       ]),
     );
     req.log.info({ operator: req.operator!.id, rows: rows.length, filters: req.query }, 'incident export');

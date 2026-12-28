@@ -1,8 +1,11 @@
 // Admin dashboard: wildlife activity and incident statistics derived from stored records.
-import { api, clear, el, fmtDuration, icon } from '../lib.js';
+import { api, BOOT, clear, el, fmtDuration, icon, lodgeToday } from '../lib.js';
+import { drawDayChart, fmtDay, shortDay } from '../chart.js';
+import { incidentDays } from '../days.js';
 
 export function mount(main, ctx) {
   let days = Number(ctx.params.days) || 14;
+  let chart = null;
   const seg = el('div', { class: 'seg', role: 'group', 'aria-label': 'Time range' });
   const body = el('div', { 'aria-live': 'polite' });
   main.append(
@@ -32,6 +35,9 @@ export function mount(main, ctx) {
     const resp = (kind) => s.response.find((r) => r.kind === kind);
     const t = s.totals;
     const maxSpecies = Math.max(1, ...s.detectionsBySpecies.map((r) => r.n));
+    const perDay = incidentDays(s.perDay, days, lodgeToday());
+    const chartBox = el('div', { class: 'chart' });
+    const anyIncident = perDay.some((d) => d.incidents > 0);
     clear(body,
       el('div', { class: 'tiles section' },
         tile('users', 'Tourists today', t.tourists_on_trip, null, null),
@@ -40,24 +46,38 @@ export function mount(main, ctx) {
         tile('siren', 'SOS reports', inc('sos'), null, null, inc('sos') ? 'warn' : ''),
         tile('clock', 'Still open', open, null, null, open ? 'urgent' : '')),
       el('div', { class: 'cols-2 section' },
-        panel('Response times', 'clock', el('div', { class: 'table-wrap' }, el('table', { class: 'data' },
-          el('thead', {}, el('tr', {}, ['Type', 'Handled', 'Time to respond', 'Time to resolve'].map((h) => el('th', { scope: 'col' }, h)))),
-          el('tbody', {}, ['sos', 'wildlife', 'zone_alert'].map((k) => {
-            const r = resp(k);
-            return el('tr', {}, el('td', {}, { sos: 'SOS', wildlife: 'Wildlife risk', zone_alert: 'Gate camera' }[k]),
-              el('td', {}, r ? String(r.responded) : '0'), el('td', {}, r?.median_response_s != null ? fmtDuration(r.median_response_s) : '—'),
-              el('td', {}, r?.median_resolve_s != null ? fmtDuration(r.median_resolve_s) : '—'));
-          })))), null),
+        el('section', { class: 'panel', 'aria-labelledby': 'perday-title' },
+          el('div', { class: 'panel-head' }, el('h2', { id: 'perday-title' }, icon('chart'), 'Incidents opened per day'),
+            el('span', { class: 'muted small' }, `${shortDay(perDay[0].day)} to ${shortDay(perDay.at(-1).day)}`)),
+          el('div', { class: 'panel-body stack' }, anyIncident
+            ? [chartBox, el('details', {}, el('summary', { class: 'small strong' }, 'Show as table'),
+                el('div', { class: 'table-wrap' }, el('table', { class: 'data' },
+                  el('caption', { class: 'sr-only' }, 'Incidents opened per day'),
+                  el('thead', {}, el('tr', {}, el('th', { scope: 'col' }, `Day (${BOOT.timeZone})`), el('th', { scope: 'col', class: 'num' }, 'Incidents opened'), el('th', { scope: 'col', class: 'num' }, 'Of which SOS reports'))),
+                  el('tbody', {}, perDay.map((d) => el('tr', {}, el('td', {}, fmtDay(d.day)), el('td', { class: 'num' }, d.incidents), el('td', { class: 'num' }, d.sos)))))))]
+            : el('p', { class: 'muted' }, 'No incidents were opened in this range.'))),
         panel('Detections by species', 'paw', s.detectionsBySpecies.length
           ? el('div', { class: 'bar-list' }, s.detectionsBySpecies.map((r) => el('div', { class: 'bar-row compact' },
               el('span', { class: 'strong' }, r.species === 'none' ? 'No wildlife' : r.species[0].toUpperCase() + r.species.slice(1)),
               el('span', { class: 'bar-track', title: `${r.high} high or critical` }, sized(el('span', { class: `bar-fill ${r.high ? 'is-high' : ''}` }), r.n / maxSpecies)),
               el('span', { class: 'num strong' }, String(r.n)))))
-          : el('p', { class: 'muted' }, 'No detections in this range.'))));
+          : el('p', { class: 'muted' }, 'No detections in this range.'))),
+      el('div', { class: 'section' }, panel('Response times', 'clock', el('div', { class: 'table-wrap' }, el('table', { class: 'data' },
+        el('thead', {}, el('tr', {}, ['Type', 'Handled', 'Time to respond', 'Time to resolve'].map((h) => el('th', { scope: 'col' }, h)))),
+        el('tbody', {}, ['sos', 'wildlife', 'zone_alert'].map((k) => {
+          const r = resp(k);
+          return el('tr', {}, el('td', {}, { sos: 'SOS', wildlife: 'Wildlife risk', zone_alert: 'Gate camera' }[k]),
+            el('td', {}, r ? String(r.responded) : '0'), el('td', {}, r?.median_response_s != null ? fmtDuration(r.median_response_s) : '—'),
+            el('td', {}, r?.median_resolve_s != null ? fmtDuration(r.median_resolve_s) : '—'));
+        })))))));
+    chart?.disconnect();
+    chart = anyIncident
+      ? drawDayChart(chartBox, perDay, { detail: (d) => `${d.sos} SOS report${d.sos === 1 ? '' : 's'}`, note: (d) => (d.sos ? `${d.sos} SOS` : '') })
+      : null;
   }
 
   load();
-  return {};
+  return { destroy: () => chart?.disconnect() };
 }
 
 function panel(title, iconId, ...children) {

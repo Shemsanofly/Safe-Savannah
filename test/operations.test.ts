@@ -187,6 +187,29 @@ describe.skipIf(!available)('operations API (PostgreSQL)', () => {
     expect(res.headers['x-export-rows']).toBe('2');
   });
 
+  it('CSV export includes guest SOS incidents, which have no camera, animal or confidence', async () => {
+    const { a } = await seed();
+    // The row a guest SOS creates (see createSos): no zone id, no animal, no confidence.
+    const sos = (
+      await db.query<{ id: number }>(
+        `INSERT INTO events (kind, source, first_seen_at, last_seen_at, risk_level, title, emergency_type, report_channel, zone_label)
+         VALUES ('sos', 'report', now(), now(), 'critical', 'Medical emergency — Ana Guest (group of 2)', 'medical', 'app', 'Camp A') RETURNING id`,
+      )
+    ).rows[0]!;
+    const res = await req('sup', 'GET', '/api/incidents/export.csv?sort=id&order=asc');
+    expect(res.statusCode).toBe(200);
+    const lines = res.body.replace(/^\uFEFF/, '').trim().split('\r\n');
+    expect(lines).toHaveLength(6);
+    const header = lines[0]!.split(',');
+    const cells = (line: string) => Object.fromEntries(line.split(',').map((v, i) => [header[i], v]));
+    expect(cells(lines[5]!)).toMatchObject({
+      ref: `SS-${String(sos.id).padStart(3, '0')}`, status: 'open', detection_source: 'report', zone_id: '', zone_label: 'Camp A', class: '', peak_confidence: '',
+      type: 'sos', title: 'Medical emergency — Ana Guest (group of 2)',
+    });
+    // Camera incidents keep their confidence, and say what they are too.
+    expect(cells(lines[1]!)).toMatchObject({ ref: `SS-${String(a.id).padStart(3, '0')}`, class: 'elephant', peak_confidence: '0.600', type: 'zone_alert' });
+  });
+
   it('report summary is derived from stored records and honest about empty ranges', async () => {
     const empty = (await req('off', 'GET', '/api/reports/summary?from=2001-01-01&to=2001-01-31')).json();
     expect(empty.totals.incidents).toBe(0);

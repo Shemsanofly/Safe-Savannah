@@ -78,10 +78,10 @@ export function mount(main, ctx) {
         el('td', {}, `${l.roll_calls}`),
         el('td', {}, l.asked ? pct(l.accounted_pct) : '—', l.asked ? el('div', { class: 'small muted' }, `${l.accounted} of ${l.asked}`) : null),
         el('td', {}, dur(l.median_all_answered_s)),
-        el('td', {}, `${l.escorts}`, l.escorts ? el('div', { class: 'small muted' }, `accepted in ${dur(l.median_escort_accept_s)}`) : null),
+        el('td', {}, `${l.escorts}`, l.escorts ? el('div', { class: 'small muted' }, `accepted in ${whole(dur(l.median_escort_accept_s))}`) : null),
         el('td', {}, `${l.activities}`, l.activities_late ? el('div', { class: 'small warn-text' }, `${l.activities_late} late`) : null),
-        el('td', {}, `${l.sos}`, l.sos ? el('div', { class: 'small muted' }, `response ${dur(l.median_sos_response_s)}`) : null))))),
-      el('p', { class: 'hint' }, 'Times are medians. "Accounted for" counts guests who answered a roll call (safe or asking for help) or whom the front desk confirmed.')));
+        el('td', {}, `${l.sos}`, l.sos ? el('div', { class: 'small muted' }, `response ${whole(dur(l.median_sos_response_s))}`) : null)))))),
+      el('p', { class: 'hint' }, 'Times are medians. "Accounted for" counts guests who answered a roll call (safe or asking for help) or whom the front desk confirmed.'));
   }
 
   function rollCallsPanel(r) {
@@ -133,6 +133,8 @@ export function mount(main, ctx) {
 function fmtDay(d) {
   return new Date(`${d}T12:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 }
+/** Keeps a short phrase on one line where its note may wrap. */
+const whole = (text) => text.replaceAll(' ', '\u00a0');
 function panel(title, iconId, ...children) {
   return el('section', { class: 'panel section' }, el('div', { class: 'panel-head' }, el('h2', {}, icon(iconId), title)), el('div', { class: 'panel-body stack' }, ...children));
 }

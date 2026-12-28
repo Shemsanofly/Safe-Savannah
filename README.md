@@ -55,8 +55,16 @@ npm run seed
 ```
 
 ```bash
+npm run fixtures:synthetic
+```
+
+```bash
 npm run dev
 ```
+
+`npm run fixtures:synthetic` renders the practice clip that `.env.example` uses as the gate camera
+(`fixtures/synthetic-crossing.mp4`, which is not kept in git). Run it once. Without it the **Gate camera** screen
+stays on *Reconnecting to the camera* with "Cannot open video source".
 
 `npm run seed` is idempotent. It creates three demo destinations (Serengeti–Seronera, Ngorongoro crater rim,
 Tarangire River) with safety zones and camera stations, five rangers, six tourists on current trips, and 14 days
@@ -508,7 +516,7 @@ map, the incident pages, Detections, the Dashboard (which states the simulated/r
 npm test
 ```
 
-163 tests. `test/platform.test.ts` covers:
+167 tests. `test/platform.test.ts` covers:
 
 - geofencing and the risk engine (species, distance, occupancy, confidence, harmless species);
 - detection → incident → ranger/tourist SMS and voice (atomic, deduplicated, escalation);
