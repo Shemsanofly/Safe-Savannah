@@ -24,7 +24,7 @@ function hhmm(d: Date, timeZone: string): string {
 export async function handleUssd(db: Db, cfg: AppConfig, req: UssdRequest, opts: { simulated?: boolean } = {}): Promise<string> {
   const response = await route(db, cfg, req);
   await db
-    .query('INSERT INTO channel_log (channel, session_id, phone, input, response, simulated) VALUES ($1,$2,$3,$4,$5,$6)', [
+    .query("INSERT INTO system_records (record_type, channel, session_id, phone, input, response, simulated) VALUES ('channel_session',$1,$2,$3,$4,$5,$6)", [
       'ussd', req.sessionId, req.phoneNumber, req.text, response, !!opts.simulated,
     ])
     .catch(() => undefined);

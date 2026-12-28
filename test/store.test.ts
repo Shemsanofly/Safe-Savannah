@@ -32,7 +32,7 @@ describe.skipIf(!available)('event store (PostgreSQL)', () => {
     const jobs = await db.query('SELECT * FROM notification_jobs');
     expect(jobs.rowCount).toBe(1);
     expect(jobs.rows[0].status).toBe('pending');
-    const acts = await db.query(`SELECT action FROM event_actions`);
+    const acts = await db.query(`SELECT action FROM system_records WHERE record_type = 'event_action'`);
     expect(acts.rows.map((r) => r.action)).toEqual(['opened']);
   });
 
@@ -68,7 +68,7 @@ describe.skipIf(!available)('event store (PostgreSQL)', () => {
     const b = await acknowledgeEvent(db, event.id, 'duty2');
     expect(b.alreadyAcknowledged).toBe(true);
     expect(b.event.acknowledged_by).toBe('duty1'); // ownership is not stolen by a repeat
-    const acks = await db.query(`SELECT * FROM event_actions WHERE action = 'acknowledged'`);
+    const acks = await db.query(`SELECT * FROM system_records WHERE record_type = 'event_action' AND action = 'acknowledged'`);
     expect(acks.rowCount).toBe(1);
   });
 
@@ -76,7 +76,7 @@ describe.skipIf(!available)('event store (PostgreSQL)', () => {
     const { event } = await openEvent(db, sampleEvent(), ['duty']);
     const results = await Promise.all([acknowledgeEvent(db, event.id, 'duty1'), acknowledgeEvent(db, event.id, 'duty2')]);
     expect(results.filter((r) => !r.alreadyAcknowledged)).toHaveLength(1);
-    expect((await db.query(`SELECT 1 FROM event_actions WHERE action = 'acknowledged'`)).rowCount).toBe(1);
+    expect((await db.query(`SELECT 1 FROM system_records WHERE record_type = 'event_action' AND action = 'acknowledged'`)).rowCount).toBe(1);
   });
 
   it('handoff / close / dismiss require acknowledgement and a note', async () => {
@@ -92,7 +92,7 @@ describe.skipIf(!available)('event store (PostgreSQL)', () => {
     expect(h.action.channel).toBe('radio');
     const dup = await addEventAction(db, event.id, 'duty1', { type: 'handoff', channel: 'radio', note: 'Guide Juma on ch.3', clientActionId: 'c1' });
     expect(dup.duplicate).toBe(true);
-    expect((await db.query(`SELECT 1 FROM event_actions WHERE action = 'handoff'`)).rowCount).toBe(1);
+    expect((await db.query(`SELECT 1 FROM system_records WHERE record_type = 'event_action' AND action = 'handoff'`)).rowCount).toBe(1);
 
     const closed = await addEventAction(db, event.id, 'duty1', { type: 'close', note: 'Herd moved east; guides informed' });
     expect(closed.event.status).toBe('closed');

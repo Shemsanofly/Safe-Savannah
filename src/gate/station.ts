@@ -5,7 +5,7 @@ import { DomainError } from '../store/events.js';
 export async function getGateStation(db: Db, cfg: AppConfig) {
   let zoneId = cfg.GATE_CONTROLLER_MODE === 'http' ? cfg.GATE_CONTROLLER_ZONE_ID : undefined;
   if (!zoneId) {
-    const saved = (await db.query<{ value: unknown }>("SELECT value FROM app_flags WHERE key = 'gate_station'")).rows[0];
+    const saved = (await db.query<{ value: unknown }>("SELECT value FROM system_records WHERE record_type = 'setting' AND key = 'gate_station'")).rows[0];
     if (saved) {
       try {
         const config: unknown = typeof saved.value === 'string' ? JSON.parse(saved.value) : saved.value;
@@ -23,8 +23,8 @@ export async function configureGateStation(db: Db, cfg: AppConfig, actorId: stri
     const actor = (await c.query<{ role: string; active: boolean }>('SELECT role,active FROM operators WHERE id=$1 FOR SHARE', [actorId])).rows[0];
     if (!actor?.active || actor.role !== 'admin') throw new DomainError(403, 'forbidden', 'Only an admin may choose the gate station.');
     if (!(await c.query('SELECT id FROM safety_zones WHERE id=$1 AND active FOR SHARE', [zoneId])).rowCount) throw new DomainError(400, 'zone_unavailable', 'Choose an active gate location.');
-    await c.query("INSERT INTO app_flags (key,value) VALUES ('gate_station',$1) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()", [JSON.stringify({ zoneId })]);
-    await c.query('INSERT INTO gate_station_audit (zone_id,actor_id) VALUES ($1,$2)', [zoneId, actorId]);
-    await c.query("UPDATE face_gate_challenges SET phase='denied' WHERE zone_id<>$1 AND phase IN ('approach','turn','return')", [zoneId]);
+    await c.query("INSERT INTO system_records (record_type,key,value) VALUES ('setting','gate_station',$1) ON CONFLICT (record_type,key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()", [JSON.stringify({ zoneId })]);
+    await c.query("INSERT INTO system_records (record_type,zone_id,actor_id) VALUES ('gate_station_audit',$1,$2)", [zoneId, actorId]);
+    await c.query("UPDATE gate_records SET phase='denied' WHERE record_type='face_session' AND zone_id<>$1 AND phase IN ('approach','turn','return')", [zoneId]);
   });
 }

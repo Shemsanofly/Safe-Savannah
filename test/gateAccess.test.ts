@@ -88,14 +88,14 @@ describe.skipIf(!available)('staff gate access (PostgreSQL)', () => {
     await db.query("UPDATE operators SET active = false WHERE id = 'juma'");
     expect((await check()).json().attempt.decision).toBe('denied');
     expect((await grant()).statusCode).toBe(400);
-    expect((await db.query('SELECT count(*) AS n FROM gate_permission_audit')).rows[0].n).toBe(3);
+    expect((await db.query("SELECT count(*) AS n FROM system_records WHERE record_type = 'gate_permission_audit'")).rows[0].n).toBe(3);
   });
 
   it('rejects past grant expiry and denies expired grants or inactive zones', async () => {
     expect((await grant({ expiresAt: new Date(Date.now() - 1000).toISOString() })).statusCode).toBe(400);
     await grant({ expiresAt: new Date(Date.now() + 60000).toISOString() });
     expect((await check()).json().attempt.decision).toBe('allowed');
-    await db.query("UPDATE staff_gate_permissions SET expires_at = now() - interval '1 second'");
+    await db.query("UPDATE gate_records SET expires_at = now() - interval '1 second' WHERE record_type = 'permission'");
     expect((await check()).json().attempt.decision).toBe('denied');
     await db.query('UPDATE safety_zones SET active = false WHERE id = $1', [zoneId]);
     expect((await check()).statusCode).toBe(404);
@@ -108,7 +108,7 @@ describe.skipIf(!available)('staff gate access (PostgreSQL)', () => {
     expect(results.filter((r) => r.statusCode === 200)).toHaveLength(5);
     expect(results.filter((r) => r.statusCode === 429)).toHaveLength(2);
     expect((await check()).statusCode).toBe(429);
-    expect((await db.query('SELECT count(*) AS n FROM gate_access_attempts')).rows[0].n).toBe(5);
+    expect((await db.query("SELECT count(*) AS n FROM gate_records WHERE record_type = 'attempt'")).rows[0].n).toBe(5);
   });
 
   it('records reviews without granting entry and prevents review overwrites', async () => {
@@ -123,8 +123,8 @@ describe.skipIf(!available)('staff gate access (PostgreSQL)', () => {
   });
 
   it('limits the attendant even when different staff IDs are attempted', async () => {
-    await db.query(`INSERT INTO gate_access_attempts (zone_id,claimed_staff_id,checked_by,decision,reason,identity_confirmed)
-      SELECT $1, 'visitor-' || n, 'guard', 'denied', 'invalid_credentials', false FROM generate_series(1,30) n`, [zoneId]);
+    await db.query(`INSERT INTO gate_records (record_type,zone_id,claimed_staff_id,actor_id,decision,reason,identity_confirmed,method,tourist_count)
+      SELECT 'attempt', $1, 'visitor-' || n, 'guard', 'denied', 'invalid_credentials', false, 'credentials', 0 FROM generate_series(1,30) n`, [zoneId]);
     const response = await check();
     expect(response.statusCode).toBe(429);
     expect(response.json().message).toContain('one minute');

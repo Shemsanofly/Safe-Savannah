@@ -26,10 +26,18 @@ export async function migrate(db: Db): Promise<string[]> {
   try {
     // Serialize concurrent migrators (e.g. several workers starting at once).
     await client.query('SELECT pg_advisory_lock(727274)');
-    await client.query(
-      'CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())',
-    );
-    const done = new Set((await client.query<{ name: string }>('SELECT name FROM schema_migrations')).rows.map((r) => r.name));
+    // The history lives in system_records. A database that has not reached migration 013 yet (new, or
+    // older) keeps it in schema_migrations until that migration moves it across.
+    const merged = async () => (await client.query<{ t: string | null }>("SELECT to_regclass('system_records') AS t")).rows[0]!.t !== null;
+    if (!(await merged())) {
+      await client.query(
+        'CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())',
+      );
+    }
+    const history = (await merged())
+      ? "SELECT key AS name FROM system_records WHERE record_type = 'migration'"
+      : 'SELECT name FROM schema_migrations';
+    const done = new Set((await client.query<{ name: string }>(history)).rows.map((r) => r.name));
     const files = (await readdir(dir)).filter((f) => f.endsWith('.sql')).sort();
     for (const file of files) {
       if (done.has(file)) continue;
@@ -37,7 +45,12 @@ export async function migrate(db: Db): Promise<string[]> {
       await client.query('BEGIN');
       try {
         await client.query(sql);
-        await client.query('INSERT INTO schema_migrations (name) VALUES ($1)', [file]);
+        await client.query(
+          (await merged())
+            ? "INSERT INTO system_records (record_type, key) VALUES ('migration', $1)"
+            : 'INSERT INTO schema_migrations (name) VALUES ($1)',
+          [file],
+        );
         await client.query('COMMIT');
         applied.push(file);
       } catch (err) {

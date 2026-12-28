@@ -111,7 +111,9 @@ describe.skipIf(!available)('operations API (PostgreSQL)', () => {
       `INSERT INTO cameras (id, label, source_kind, detector, last_frame_at, worker_seen_at, connection_state, reconnect_attempts, last_error)
        VALUES ('cam-1', 'Cam', 'rtsp', 'inference:yolo11n@abc', now() - interval '1 minute', now(), 'reconnecting', 3, 'connection refused by 10.0.0.5')`,
     );
-    await db.query(`INSERT INTO zone_status (camera_id, zone_id, zone_label, state) VALUES ('cam-1', 'guest-path-a', 'Guest path A', 'armed')`);
+    await db.query(`UPDATE cameras SET zone_status = jsonb_build_object('guest-path-a', jsonb_build_object(
+         'zone_label', 'Guest path A', 'state', 'armed', 'in_zone', false, 'streak', 0, 'clear_ms', 0, 'updated_at', now()))
+       WHERE id = 'cam-1'`);
     const o = (await req('off', 'GET', '/api/overview')).json();
     expect(o.counts).toEqual({ active: 2, unacknowledged: 1, acknowledged: 1, gatePending: 0 });
     expect(o.cameras[0]).toMatchObject({ feedState: 'reconnecting', reconnectAttempts: 3, detectorKind: 'inference' });
@@ -156,7 +158,7 @@ describe.skipIf(!available)('operations API (PostgreSQL)', () => {
 
   it('incident detail includes ownership, chronological timeline and SMS history', async () => {
     const { a } = await seed();
-    await db.query(`INSERT INTO notification_attempts (job_id, started_at, outcome, detail) SELECT id, now(), 'transient', 'network: ENETUNREACH' FROM notification_jobs WHERE event_id = $1`, [a.id]);
+    await db.query(`INSERT INTO system_records (record_type, job_id, started_at, outcome, note) SELECT 'send_attempt', id, now(), 'transient', 'network: ENETUNREACH' FROM notification_jobs WHERE event_id = $1`, [a.id]);
     const d = (await req('off', 'GET', `/api/incidents/${a.id}`)).json();
     expect(d.event).toMatchObject({ status: 'closed', acknowledged_by_name: 'Omar Officer', closed_by_name: 'Omar Officer' });
     expect(d.event).not.toHaveProperty('snapshot_path');

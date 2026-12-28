@@ -25,7 +25,7 @@ export async function freshDb(): Promise<Db> {
 }
 
 export async function truncateAll(db: Db): Promise<void> {
-  await db.query(
-    'TRUNCATE events, event_actions, notification_jobs, notification_attempts, mock_sms_messages, app_flags, cameras, zone_status, operators RESTART IDENTITY CASCADE',
-  );
+  // system_records holds the incident actions, send attempts, mock SMS and settings (and, as in every
+  // test database, the migration history, which freshDb rebuilds for the next test file).
+  await db.query('TRUNCATE events, notification_jobs, system_records, cameras, operators RESTART IDENTITY CASCADE');
 }

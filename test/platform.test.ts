@@ -119,7 +119,7 @@ describe.skipIf(!available)('platform (PostgreSQL)', () => {
   });
   beforeEach(async () => {
     await truncateAll(db);
-    await db.query('TRUNCATE tourists, detections, tourist_alerts, safety_zones, simulated_calls, channel_log, areas RESTART IDENTITY CASCADE');
+    await db.query('TRUNCATE tourists, detections, visit_records, safety_zones, system_records, areas RESTART IDENTITY CASCADE');
     await db.query(`INSERT INTO areas (id, name, region, center_lat, center_lng) VALUES ('ser', 'Serengeti', 'Mara', $1, $2)`, CAMP_CENTRE);
     await db.query(`INSERT INTO safety_zones (area_id, name, kind, sensitivity, occupancy, buffer_m, geometry) VALUES ('ser','Tented camp','camp','high','always',300,$1)`, [JSON.stringify(camp.geometry)]);
     await db.query(`INSERT INTO cameras (id, label, lat, lng, area_id, station_kind) VALUES ('cam-a','Camp approach',$1,$2,'ser','simulated')`, offset(CAMP_CENTRE, 160, 0));
@@ -146,7 +146,7 @@ describe.skipIf(!available)('platform (PostgreSQL)', () => {
     expect(tourists.find((x) => x.to_number === '+255765000202')!.message_body).toMatch(/Simba/);
     expect(tourists.find((x) => x.to_number === '+255765000201')!.message_body).toMatch(/Lion near Tented camp/);
     expect(j.every((x) => /simulated|jaribio/i.test(x.message_body))).toBe(true);
-    const alert = (await db.query('SELECT level, title_en, title_sw FROM tourist_alerts')).rows[0];
+    const alert = (await db.query("SELECT level, title_en, title_sw FROM visit_records WHERE record_type = 'alert'")).rows[0];
     expect(alert).toMatchObject({ level: 'danger' });
     expect(alert.title_en).toMatch(/simulated/);
   });
@@ -201,7 +201,7 @@ describe.skipIf(!available)('platform (PostgreSQL)', () => {
     const sms = new RecordingSms();
     await new OutboxWorker(db, { provider: sms, voice: new SimulatedVoice(db), recipients: new Map(), freshnessSeconds: 300, testMode: true }, silent).drain();
     expect(sms.sent.map((m) => m.to).sort()).toEqual(['+255754000101', '+255765000201']);
-    const calls = (await db.query('SELECT to_number, script FROM simulated_calls')).rows;
+    const calls = (await db.query("SELECT to_number, body AS script FROM system_records WHERE record_type = 'simulated_call'")).rows;
     expect(calls).toHaveLength(1);
     expect(calls[0].script).toMatch(/Dangerous wildlife/);
     expect((await db.query(`SELECT status, provider FROM notification_jobs WHERE channel = 'voice'`)).rows[0]).toEqual({ status: 'accepted', provider: 'simulated-voice' });

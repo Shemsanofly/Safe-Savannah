@@ -67,7 +67,9 @@ describe.skipIf(!available)('HTTP API (PostgreSQL)', () => {
       `INSERT INTO cameras (id, label, source_kind, detector, last_frame_at, worker_seen_at, connection_state)
        VALUES ('cam-1', 'Cam', 'file', 'x', now() - interval '1 minute', now(), 'streaming')`,
     );
-    await db.query(`INSERT INTO zone_status (camera_id, zone_id, zone_label, state) VALUES ('cam-1', 'guest-path-a', 'Guest path A', 'armed')`);
+    await db.query(`UPDATE cameras SET zone_status = jsonb_build_object('guest-path-a', jsonb_build_object(
+         'zone_label', 'Guest path A', 'state', 'armed', 'in_zone', false, 'streak', 0, 'clear_ms', 0, 'updated_at', now()))
+       WHERE id = 'cam-1'`);
     const res = await api('GET', '/api/events');
     expect(res.statusCode).toBe(200);
     const body = res.json();
@@ -134,7 +136,7 @@ describe.skipIf(!available)('HTTP API (PostgreSQL)', () => {
     expect(await ussd('+255711111111', `2*${event.id}*1`)).toMatch(/^END SS-001: you are responding, Asha/);
     const e = (await db.query('SELECT status, acknowledged_by FROM events')).rows[0];
     expect(e).toEqual({ status: 'acknowledged', acknowledged_by: 'duty1' });
-    expect((await db.query(`SELECT channel FROM event_actions WHERE action = 'acknowledged'`)).rows[0].channel).toBe('ussd');
+    expect((await db.query(`SELECT channel FROM system_records WHERE record_type = 'event_action' AND action = 'acknowledged'`)).rows[0].channel).toBe('ussd');
     expect(await ussd('+255711111111', `2*${event.id}*1`)).toMatch(/already has a responder/);
   });
 });

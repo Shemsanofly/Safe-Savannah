@@ -85,12 +85,14 @@ export interface ZoneStatusUpdate {
 }
 
 export async function upsertZoneStatus(db: Queryable, z: ZoneStatusUpdate): Promise<void> {
-  await db.query(
-    `INSERT INTO zone_status (camera_id, zone_id, zone_label, state, in_zone, streak, clear_ms, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, now())
-     ON CONFLICT (camera_id, zone_id) DO UPDATE SET
-       zone_label = EXCLUDED.zone_label, state = EXCLUDED.state, in_zone = EXCLUDED.in_zone,
-       streak = EXCLUDED.streak, clear_ms = EXCLUDED.clear_ms, updated_at = now()`,
+  // Zone state lives on its camera row (cameras.zone_status, keyed by zone id).
+  const r = await db.query(
+    `UPDATE cameras SET zone_status = zone_status || jsonb_build_object($2::text, jsonb_build_object(
+         'zone_label', $3::text, 'state', $4::text, 'in_zone', $5::boolean, 'streak', $6::integer,
+         'clear_ms', $7::integer, 'updated_at', now()))
+      WHERE id = $1`,
     [z.cameraId, z.zoneId, z.zoneLabel, z.state, z.inZone, z.streak, Math.min(z.clearMs, 2_000_000_000)],
   );
+  // The old zone_status table rejected a zone whose camera was unknown; keep that.
+  if (!r.rowCount) throw new Error(`zone status: camera "${z.cameraId}" is not registered`);
 }

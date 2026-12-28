@@ -378,13 +378,13 @@ export async function processDetection(db: Db, d: DetectionInput, opts: Messagin
         )
       ).rows[0]!;
       if (escalated) {
-        await c.query(`INSERT INTO event_actions (event_id, actor, action, note) VALUES ($1, 'system:ai', 'note', $2)`, [
+        await c.query(`INSERT INTO system_records (record_type, event_id, actor, action, note) VALUES ('event_action', $1, 'system:ai', 'note', $2)`, [
           incident.id,
           `Risk escalated to ${risk.level.toUpperCase()}: ${sp.name_en} ${where}`,
         ]);
       }
     } else {
-      await c.query(`INSERT INTO event_actions (event_id, actor, action, note) VALUES ($1, 'system:ai', 'opened', $2)`, [
+      await c.query(`INSERT INTO system_records (record_type, event_id, actor, action, note) VALUES ('event_action', $1, 'system:ai', 'opened', $2)`, [
         incident.id,
         `${sp.name_en} ${d.confidence !== null ? `${Math.round(d.confidence * 100)}% ` : ''}${where} · risk ${risk.level.toUpperCase()} (${source === 'simulated' ? 'SIMULATED detection' : 'model detection'})`,
       ]);
@@ -393,7 +393,7 @@ export async function processDetection(db: Db, d: DetectionInput, opts: Messagin
 
     if (created || escalated) {
       await notifyWildlife(c, incident, risk.level, sp, where, zone.name, areaId, source === 'simulated', opts, escalated);
-    } else if (riskAtLeast(incident.risk_level, 'high') && !(await c.query('SELECT 1 FROM guest_checks WHERE event_id = $1', [incident.id])).rowCount) {
+    } else if (riskAtLeast(incident.risk_level, 'high') && !(await c.query("SELECT 1 FROM visit_records WHERE record_type = 'roll_call' AND event_id = $1", [incident.id])).rowCount) {
       // A lodge that has not checked on its guests for this incident yet (e.g. it opened before the lodge joined) does so now.
       await rollCallsForIncident(c, incident, rollCallReasons(sp.key, zone.name), source === 'simulated', opts);
     }
@@ -427,8 +427,8 @@ async function notifyWildlife(
     // Stored in every guest language; title_en/title_sw stay for staff views and older clients.
     const content = alertContent(sp.key, place, simulated);
     await c.query(
-      `INSERT INTO tourist_alerts (area_id, event_id, level, title_en, title_sw, body_en, body_sw, actions_en, actions_sw, content, place, expires_at, demo)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, now() + interval '6 hours', $12)`,
+      `INSERT INTO visit_records (record_type, area_id, event_id, level, title_en, title_sw, body_en, body_sw, actions_en, actions_sw, content, place, expires_at, demo)
+       VALUES ('alert',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, now() + interval '6 hours', $12)`,
       [areaId, e.id, lvl, content.en.title, content.sw.title, content.en.body, content.sw.body,
         JSON.stringify(content.en.actions), JSON.stringify(content.sw.actions), JSON.stringify(content), place, e.demo],
     );
@@ -503,7 +503,7 @@ export async function createSos(db: Db, input: SosInput, opts: MessagingOpts): P
       )
     ).rows[0]!;
     const actor = tourist ? `tourist:${tourist.id}` : `${input.channel}:${phone}`;
-    await c.query(`INSERT INTO event_actions (event_id, actor, action, channel, note) VALUES ($1,$2,'opened',$3,$4)`, [
+    await c.query(`INSERT INTO system_records (record_type, event_id, actor, action, channel, note) VALUES ('event_action', $1,$2,'opened',$3,$4)`, [
       e.id, actor, input.channel === 'app' ? 'dashboard' : input.channel === 'voice' ? 'phone' : input.channel,
       `SOS via ${input.channel.toUpperCase()}: ${label}. ${input.description?.trim() ? `"${input.description.trim()}". ` : ''}Location: ${lat !== null && lat !== undefined ? 'shared by phone' : `registered area (${place})`}.`,
     ]);
@@ -601,8 +601,8 @@ export async function touristFeed(db: Queryable, t: TouristRow, timeZone = 'Afri
     db.query(
       `SELECT a.id, a.level, a.title_en, a.title_sw, a.body_en, a.body_sw, a.actions_en, a.actions_sw, a.place, a.created_at, a.expires_at, a.event_id,
               e.status AS incident_status, a.demo
-         FROM tourist_alerts a LEFT JOIN events e ON e.id = a.event_id
-        WHERE a.area_id = $1 AND (a.tourist_id IS NULL OR a.tourist_id = $2) AND a.created_at > now() - interval '48 hours'
+         FROM visit_records a LEFT JOIN events e ON e.id = a.event_id
+        WHERE a.record_type = 'alert' AND a.area_id = $1 AND (a.tourist_id IS NULL OR a.tourist_id = $2) AND a.created_at > now() - interval '48 hours'
         ORDER BY a.created_at DESC LIMIT 30`,
       [t.area_id, t.id],
     ),
@@ -610,7 +610,7 @@ export async function touristFeed(db: Queryable, t: TouristRow, timeZone = 'Afri
     db.query(
       `SELECT e.id, e.emergency_type, e.status, e.opened_at, e.acknowledged_at, e.closed_at, e.description, e.report_channel, o.name AS ranger_name,
               (SELECT json_agg(json_build_object('at', a.created_at, 'action', a.action, 'channel', a.channel, 'note', CASE WHEN a.action IN ('opened','handoff') THEN NULL ELSE a.note END) ORDER BY a.created_at)
-                 FROM event_actions a WHERE a.event_id = e.id AND a.action IN ('opened','acknowledged','closed','dismissed')) AS updates
+                 FROM system_records a WHERE a.record_type = 'event_action' AND a.event_id = e.id AND a.action IN ('opened','acknowledged','closed','dismissed')) AS updates
          FROM events e LEFT JOIN operators o ON o.id = e.acknowledged_by
         WHERE e.kind = 'sos' AND e.tourist_id = $1 ORDER BY e.opened_at DESC LIMIT 20`,
       [t.id],

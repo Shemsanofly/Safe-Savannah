@@ -118,7 +118,7 @@ export async function createOperator(db: Queryable, op: { id: string; name: stri
   if (op.role === 'host' && !op.lodge_id) throw new DomainError(400, 'lodge_required', 'Choose the lodge this front-desk account works at');
   const touring = op.role === 'agency' || op.role === 'guide';
   if (touring && !op.tour_operator_id) throw new DomainError(400, 'tour_operator_required', 'Choose the tour operator this account works for');
-  if (touring && !(await db.query('SELECT 1 FROM tour_operators WHERE id = $1 AND active', [op.tour_operator_id])).rowCount) {
+  if (touring && !(await db.query("SELECT 1 FROM visit_records WHERE record_type = 'tour_operator' AND code = $1 AND active", [op.tour_operator_id])).rowCount) {
     throw new DomainError(400, 'unknown_tour_operator', 'Unknown tour operator');
   }
   const r = await db.query<OperatorRow>(
@@ -189,7 +189,7 @@ export async function setOperatorContact(
   patch: { phone?: string | null; area_id?: string | null; on_duty?: boolean; lodge_id?: string | null; tour_operator_id?: string | null },
 ): Promise<void> {
   if (patch.lodge_id && !(await db.query('SELECT 1 FROM lodges WHERE id = $1', [patch.lodge_id])).rowCount) throw new DomainError(400, 'unknown_lodge', 'Unknown lodge');
-  if (patch.tour_operator_id && !(await db.query('SELECT 1 FROM tour_operators WHERE id = $1', [patch.tour_operator_id])).rowCount) {
+  if (patch.tour_operator_id && !(await db.query("SELECT 1 FROM visit_records WHERE record_type = 'tour_operator' AND code = $1", [patch.tour_operator_id])).rowCount) {
     throw new DomainError(400, 'unknown_tour_operator', 'Unknown tour operator');
   }
   const r = await db.query(

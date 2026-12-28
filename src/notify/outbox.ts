@@ -176,7 +176,7 @@ export class OutboxWorker {
   private async recordOutcome(jobId: number, attempts: number, startedAt: Date, o: SendOutcome): Promise<void> {
     await withTx(this.db, async (c) => {
       await c.query(
-        `INSERT INTO notification_attempts (job_id, started_at, outcome, http_status, detail) VALUES ($1, $2, $3, $4, $5)`,
+        `INSERT INTO system_records (record_type, job_id, started_at, outcome, http_status, note) VALUES ('send_attempt', $1, $2, $3, $4, $5)`,
         [jobId, startedAt, o.kind, o.httpStatus ?? null, 'detail' in o ? (o.detail ?? null) : null],
       );
       switch (o.kind) {
@@ -281,7 +281,7 @@ export async function requestResend(db: Db, jobId: number, actor: string): Promi
       [jobId, `resend requested by ${actor} (previous: ${job.status})`],
     );
     await c.query(
-      `INSERT INTO event_actions (event_id, actor, action, channel, note) VALUES ($1, $2, 'sms_resend_requested', 'dashboard', $3)`,
+      `INSERT INTO system_records (record_type, event_id, actor, action, channel, note) VALUES ('event_action', $1, $2, 'sms_resend_requested', 'dashboard', $3)`,
       [job.event_id, actor, `SMS to ${job.recipient_alias} re-queued (was ${job.status})`],
     );
     await c.query('SELECT pg_notify($1, $2)', [NOTIFY_CHANNEL, String(job.event_id)]);

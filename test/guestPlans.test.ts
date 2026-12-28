@@ -69,7 +69,7 @@ describe.skipIf(!available)('escorts and activity check-ins (PostgreSQL)', () =>
   });
   beforeEach(async () => {
     await truncateAll(db);
-    await db.query('TRUNCATE tourists, detections, tourist_alerts, safety_zones, simulated_calls, channel_log, areas, lodges, guest_checks, escort_requests, guest_activities RESTART IDENTITY CASCADE');
+    await db.query('TRUNCATE tourists, detections, visit_records, safety_zones, system_records, areas, lodges RESTART IDENTITY CASCADE');
     await db.query(`INSERT INTO areas (id, name, region, center_lat, center_lng) VALUES ('ser', 'Serengeti', 'Mara', $1, $2), ('tar', 'Tarangire', 'Manyara', -3.8, 36)`, CAMP);
     campZone = (await db.query<{ id: number }>(`INSERT INTO safety_zones (area_id, name, kind, sensitivity, occupancy, buffer_m, geometry) VALUES ('ser','Tented camp','camp','high','always',300,$1) RETURNING id`, [JSON.stringify(square(CAMP, 100))])).rows[0]!.id;
     trailId = (await db.query<{ id: number }>(`INSERT INTO safety_zones (area_id, name, kind, sensitivity, occupancy, buffer_m, geometry) VALUES ('ser','River trail','trail','medium','rarely',150,$1) RETURNING id`, [JSON.stringify(square(TRAIL, 50))])).rows[0]!.id;
@@ -154,8 +154,8 @@ describe.skipIf(!available)('escorts and activity check-ins (PostgreSQL)', () =>
   });
 
   it('overdue groups show up for the front desk', async () => {
-    await db.query(`INSERT INTO guest_activities (tourist_id, lodge_id, area_id, zone_id, kind, people, starts_at, ends_at, created_by)
-                    VALUES (1, 'camp-lodge', 'ser', $1, 'game_drive', 3, now() - interval '4 hours', now() - interval '45 minutes', 'tourist')`, [trailId]);
+    await db.query(`INSERT INTO visit_records (record_type, tourist_id, lodge_id, area_id, zone_id, kind, people, starts_at, ends_at, created_by)
+                    VALUES ('activity', 1, 'camp-lodge', 'ser', $1, 'game_drive', 3, now() - interval '4 hours', now() - interval '45 minutes', 'tourist')`, [trailId]);
     const desk = await staff('desk1', '1111');
     expect((await app.inject({ method: 'GET', url: '/api/lodge/pulse', headers: { cookie: desk } })).json().overdue).toBe(1);
     expect((await app.inject({ method: 'GET', url: '/api/lodge', headers: { cookie: desk } })).json().activities[0].status).toBe('overdue');

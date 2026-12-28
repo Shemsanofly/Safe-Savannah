@@ -99,8 +99,8 @@ export async function checkInTourist(db: Queryable, touristId: number, lodge: Lo
   );
   // Arriving during a roll call: the new guest is asked too.
   await db.query(
-    `INSERT INTO guest_check_responses (check_id, tourist_id)
-     SELECT id, $2 FROM guest_checks WHERE lodge_id = $1 AND closed_at IS NULL
+    `INSERT INTO visit_records (record_type, check_id, tourist_id, status)
+     SELECT 'roll_call_response', id, $2, 'pending' FROM visit_records WHERE record_type = 'roll_call' AND lodge_id = $1 AND closed_at IS NULL
      ON CONFLICT DO NOTHING`,
     [lodge.id, touristId],
   );
@@ -123,6 +123,9 @@ export interface CheckRow {
   completed_at: Date | null; closed_at: Date | null; closed_reason: string | null; demo: boolean;
 }
 
+/** Roll calls are the visit_records rows with record_type 'roll_call'; each guest's answer is a 'roll_call_response' row. */
+const CHECK_COLUMNS = 'id, lodge_id, event_id, reason, started_by, started_at, completed_at, closed_at, closed_reason, demo, reason_i18n';
+
 /** Roll-call reason in every guest language (English is also what staff see). */
 export type Reasons = Record<Lang, string>;
 const sameInEveryLanguage = (text: string): Reasons => Object.fromEntries(LANGS.map((l) => [l, text])) as Reasons;
@@ -144,20 +147,21 @@ export async function startRollCall(
 ): Promise<{ check: CheckRow; created: boolean; smsTo: Set<number> }> {
   const { lodge } = args;
   await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`rollcall:${lodge.id}`]);
-  const open = (await c.query<CheckRow>('SELECT * FROM guest_checks WHERE lodge_id = $1 AND closed_at IS NULL', [lodge.id])).rows[0];
+  const open = (await c.query<CheckRow>(`SELECT ${CHECK_COLUMNS} FROM visit_records WHERE record_type = 'roll_call' AND lodge_id = $1 AND closed_at IS NULL`, [lodge.id])).rows[0];
   if (open) {
-    if (!open.event_id && args.eventId) await c.query('UPDATE guest_checks SET event_id = $2 WHERE id = $1', [open.id, args.eventId]);
-    const smsTo = new Set((await c.query<{ tourist_id: number }>('SELECT tourist_id FROM guest_check_responses WHERE check_id = $1', [open.id])).rows.map((r) => Number(r.tourist_id)));
+    if (!open.event_id && args.eventId) await c.query("UPDATE visit_records SET event_id = $2 WHERE record_type = 'roll_call' AND id = $1", [open.id, args.eventId]);
+    const smsTo = new Set((await c.query<{ tourist_id: number }>("SELECT tourist_id FROM visit_records WHERE record_type = 'roll_call_response' AND check_id = $1", [open.id])).rows.map((r) => Number(r.tourist_id)));
     return { check: open, created: false, smsTo };
   }
   const check = (
     await c.query<CheckRow>(
-      `INSERT INTO guest_checks (lodge_id, event_id, reason, reason_i18n, started_by, demo) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
+      `INSERT INTO visit_records (record_type, lodge_id, event_id, reason, reason_i18n, started_by, started_at, demo)
+       VALUES ('roll_call',$1,$2,$3,$4,$5,now(),$6) RETURNING ${CHECK_COLUMNS}`,
       [lodge.id, args.eventId, args.reason.en, JSON.stringify(args.reason), args.startedBy, !!args.demo || lodge.demo],
     )
   ).rows[0]!;
   const guests = await inHouseGuests(c, lodge.id);
-  for (const g of guests) await c.query('INSERT INTO guest_check_responses (check_id, tourist_id) VALUES ($1,$2)', [check.id, g.id]);
+  for (const g of guests) await c.query("INSERT INTO visit_records (record_type, check_id, tourist_id, status) VALUES ('roll_call_response',$1,$2,'pending')", [check.id, g.id]);
 
   const smsTo = new Set<number>();
   if (args.eventId) {
@@ -175,7 +179,7 @@ export async function startRollCall(
       });
     }
     await enqueue(c, args.eventId, jobs);
-    await c.query(`INSERT INTO event_actions (event_id, actor, action, note) VALUES ($1, 'system:lodge', 'note', $2)`, [
+    await c.query(`INSERT INTO system_records (record_type, event_id, actor, action, note) VALUES ('event_action', $1, 'system:lodge', 'note', $2)`, [
       args.eventId, `Roll call started at ${lodge.name}: ${guests.length} guest${guests.length === 1 ? '' : 's'} asked "Are you safe?"`,
     ]);
   }
@@ -222,28 +226,28 @@ export async function respondToRollCall(
   args: { checkId: number; touristId: number; status: 'safe' | 'help'; channel: 'app' | 'sms' | 'host'; markedBy?: string | null; sosEventId?: number | null },
 ): Promise<{ status: string; complete: boolean }> {
   return withTx(db, async (c) => {
-    const chk = (await c.query<CheckRow>('SELECT * FROM guest_checks WHERE id = $1 FOR UPDATE', [args.checkId])).rows[0];
+    const chk = (await c.query<CheckRow>(`SELECT ${CHECK_COLUMNS} FROM visit_records WHERE record_type = 'roll_call' AND id = $1 FOR UPDATE`, [args.checkId])).rows[0];
     if (!chk) throw new DomainError(404, 'not_found', 'Roll call not found');
     if (chk.closed_at) throw new DomainError(409, 'closed', 'This roll call has ended');
     const r = await c.query(
-      `UPDATE guest_check_responses SET status = $3, channel = $4, responded_at = now(), marked_by = $5, sos_event_id = COALESCE($6, sos_event_id)
-        WHERE check_id = $1 AND tourist_id = $2`,
+      `UPDATE visit_records SET status = $3, channel = $4, responded_at = now(), marked_by = $5, sos_event_id = COALESCE($6, sos_event_id)
+        WHERE record_type = 'roll_call_response' AND check_id = $1 AND tourist_id = $2`,
       [args.checkId, args.touristId, args.status, args.channel, args.markedBy ?? null, args.sosEventId ?? null],
     );
     if (!r.rowCount) throw new DomainError(404, 'not_guest', 'This guest is not part of the roll call');
     const counts = (
       await c.query<{ total: number; pending: number; help: number }>(
         `SELECT count(*)::int total, count(*) FILTER (WHERE status = 'pending')::int pending, count(*) FILTER (WHERE status = 'help')::int help
-           FROM guest_check_responses WHERE check_id = $1`,
+           FROM visit_records WHERE record_type = 'roll_call_response' AND check_id = $1`,
         [args.checkId],
       )
     ).rows[0]!;
     const complete = counts.pending === 0;
     if (complete && !chk.completed_at) {
-      await c.query('UPDATE guest_checks SET completed_at = now() WHERE id = $1', [args.checkId]);
+      await c.query("UPDATE visit_records SET completed_at = now() WHERE record_type = 'roll_call' AND id = $1", [args.checkId]);
       if (chk.event_id) {
         const lodge = await getLodge(c, chk.lodge_id);
-        await c.query(`INSERT INTO event_actions (event_id, actor, action, note) VALUES ($1, 'system:lodge', 'note', $2)`, [
+        await c.query(`INSERT INTO system_records (record_type, event_id, actor, action, note) VALUES ('event_action', $1, 'system:lodge', 'note', $2)`, [
           chk.event_id, `Roll call complete at ${lodge?.name ?? chk.lodge_id}: all ${counts.total} guests answered${counts.help ? `, ${counts.help} asked for help` : ', all safe'}.`,
         ]);
       }
@@ -253,7 +257,7 @@ export async function respondToRollCall(
 }
 
 export async function closeRollCall(db: Queryable, checkId: number, lodgeId: string): Promise<void> {
-  const r = await db.query(`UPDATE guest_checks SET closed_at = now(), closed_reason = 'host' WHERE id = $1 AND lodge_id = $2 AND closed_at IS NULL`, [checkId, lodgeId]);
+  const r = await db.query(`UPDATE visit_records SET closed_at = now(), closed_reason = 'host' WHERE record_type = 'roll_call' AND id = $1 AND lodge_id = $2 AND closed_at IS NULL`, [checkId, lodgeId]);
   if (!r.rowCount) throw new DomainError(404, 'not_found', 'No open roll call to end');
 }
 
@@ -262,8 +266,8 @@ export async function touristChecks(db: Queryable, touristId: number) {
   return (
     await db.query<{ id: number; lodge_name: string; reason: string; reason_i18n: Reasons | null; started_at: Date; status: string; event_id: number | null; sos_event_id: number | null }>(
       `SELECT g.id, l.name AS lodge_name, g.reason, g.reason_i18n, g.started_at, r.status, g.event_id, r.sos_event_id
-         FROM guest_check_responses r JOIN guest_checks g ON g.id = r.check_id JOIN lodges l ON l.id = g.lodge_id
-        WHERE r.tourist_id = $1 AND g.closed_at IS NULL ORDER BY g.started_at DESC`,
+         FROM visit_records r JOIN visit_records g ON g.record_type = 'roll_call' AND g.id = r.check_id JOIN lodges l ON l.id = g.lodge_id
+        WHERE r.record_type = 'roll_call_response' AND r.tourist_id = $1 AND g.closed_at IS NULL ORDER BY g.started_at DESC`,
       [touristId],
     )
   ).rows.map((x) => ({ ...x, id: Number(x.id) }));
@@ -274,7 +278,8 @@ export async function openCheckForPhone(db: Queryable, phone: string) {
   return (
     await db.query<{ check_id: number; tourist_id: number; event_id: number | null; lodge_name: string; language: string }>(
       `SELECT g.id AS check_id, t.id AS tourist_id, g.event_id, l.name AS lodge_name, t.language
-         FROM tourists t JOIN guest_check_responses r ON r.tourist_id = t.id JOIN guest_checks g ON g.id = r.check_id JOIN lodges l ON l.id = g.lodge_id
+         FROM tourists t JOIN visit_records r ON r.record_type = 'roll_call_response' AND r.tourist_id = t.id
+         JOIN visit_records g ON g.record_type = 'roll_call' AND g.id = r.check_id JOIN lodges l ON l.id = g.lodge_id
         WHERE t.phone = $1 AND t.active AND g.closed_at IS NULL ORDER BY g.started_at DESC LIMIT 1`,
       [phone],
     )
@@ -288,7 +293,8 @@ export async function lodgeConsole(db: Queryable, lodgeId: string) {
   const [guests, check, alerts, sos, clear] = await Promise.all([
     inHouseGuests(db, lodgeId),
     db.query<CheckRow & { event_ref?: string }>(
-      `SELECT * FROM guest_checks WHERE lodge_id = $1 AND (closed_at IS NULL OR closed_at > now() - interval '3 hours') ORDER BY closed_at IS NULL DESC, started_at DESC LIMIT 1`,
+      `SELECT ${CHECK_COLUMNS} FROM visit_records WHERE record_type = 'roll_call' AND lodge_id = $1 AND (closed_at IS NULL OR closed_at > now() - interval '3 hours')
+        ORDER BY closed_at IS NULL DESC, started_at DESC LIMIT 1`,
       [lodgeId],
     ),
     db.query<{ id: number; kind: string; status: string; risk_level: string | null; title: string | null; zone_label: string | null; opened_at: Date; source: string; demo: boolean; at_property: boolean; responder: string | null; safety_zone_id: number | null }>(
@@ -308,7 +314,7 @@ export async function lodgeConsole(db: Queryable, lodgeId: string) {
       [lodgeId],
     ),
     db.query(
-      `SELECT title_en AS title, created_at FROM tourist_alerts WHERE area_id = $1 AND level = 'clear' AND created_at > now() - interval '3 hours'
+      `SELECT title_en AS title, created_at FROM visit_records WHERE record_type = 'alert' AND area_id = $1 AND level = 'clear' AND created_at > now() - interval '3 hours'
         ORDER BY created_at DESC LIMIT 1`,
       [lodge.area_id],
     ),
@@ -318,7 +324,7 @@ export async function lodgeConsole(db: Queryable, lodgeId: string) {
   if (chk) {
     const responses = (
       await db.query<{ tourist_id: number; status: string; channel: string | null; responded_at: Date | null; marked_by: string | null; sos_event_id: number | null }>(
-        'SELECT tourist_id, status, channel, responded_at, marked_by, sos_event_id FROM guest_check_responses WHERE check_id = $1',
+        "SELECT tourist_id, status, channel, responded_at, marked_by, sos_event_id FROM visit_records WHERE record_type = 'roll_call_response' AND check_id = $1",
         [chk.id],
       )
     ).rows;
@@ -360,9 +366,9 @@ export async function issueAllClear(db: Db, eventId: number, opts: MsgOpts): Pro
       )
     ).rows[0];
     if (!e || e.kind === 'sos' || (e.status !== 'closed' && e.status !== 'false_alert')) return { issued: false, sms: 0, rollCallsClosed: 0 };
-    const closed = await c.query(`UPDATE guest_checks SET closed_at = now(), closed_reason = 'all_clear' WHERE event_id = $1 AND closed_at IS NULL`, [eventId]);
-    const warned = (await c.query<{ place: string | null }>(`SELECT place FROM tourist_alerts WHERE event_id = $1 AND level <> 'clear' ORDER BY id LIMIT 1`, [eventId])).rows[0];
-    const already = (await c.query(`SELECT 1 FROM tourist_alerts WHERE event_id = $1 AND level = 'clear'`, [eventId])).rowCount;
+    const closed = await c.query(`UPDATE visit_records SET closed_at = now(), closed_reason = 'all_clear' WHERE record_type = 'roll_call' AND event_id = $1 AND closed_at IS NULL`, [eventId]);
+    const warned = (await c.query<{ place: string | null }>(`SELECT place FROM visit_records WHERE record_type = 'alert' AND event_id = $1 AND level <> 'clear' ORDER BY id LIMIT 1`, [eventId])).rows[0];
+    const already = (await c.query(`SELECT 1 FROM visit_records WHERE record_type = 'alert' AND event_id = $1 AND level = 'clear'`, [eventId])).rowCount;
     if (!warned || already || !e.area_id) return { issued: false, sms: 0, rollCallsClosed: closed.rowCount ?? 0 };
 
     const place = warned.place ?? e.zone_label ?? 'the area';
@@ -370,8 +376,8 @@ export async function issueAllClear(db: Db, eventId: number, opts: MsgOpts): Pro
     const simulated = e.source !== 'inference';
     const content = allClearContent(place, simulated, falseAlarm);
     await c.query(
-      `INSERT INTO tourist_alerts (area_id, event_id, level, title_en, title_sw, body_en, body_sw, content, place, expires_at, demo)
-       VALUES ($1,$2,'clear',$3,$4,$5,$6,$7,$8, now() + interval '6 hours', $9)`,
+      `INSERT INTO visit_records (record_type, area_id, event_id, level, title_en, title_sw, body_en, body_sw, actions_en, actions_sw, content, place, expires_at, demo)
+       VALUES ('alert',$1,$2,'clear',$3,$4,$5,$6,'[]','[]',$7,$8, now() + interval '6 hours', $9)`,
       [e.area_id, eventId, content.en.title, content.sw.title, content.en.body, content.sw.body, JSON.stringify(content), place, e.demo],
     );
     // SMS everyone who was messaged about this incident (warnings and roll calls).
@@ -396,7 +402,7 @@ export async function issueAllClear(db: Db, eventId: number, opts: MsgOpts): Pro
         : catalog(langs.get(r.recipient_alias)).allClearSms({ tag, place }),
     }));
     await enqueue(c, eventId, jobs);
-    await c.query(`INSERT INTO event_actions (event_id, actor, action, note) VALUES ($1, 'system:lodge', 'note', $2)`, [
+    await c.query(`INSERT INTO system_records (record_type, event_id, actor, action, note) VALUES ('event_action', $1, 'system:lodge', 'note', $2)`, [
       eventId, `All clear sent to travellers${jobs.length ? ` (${jobs.length} SMS)` : ''}${closed.rowCount ? `; ${closed.rowCount} roll call${closed.rowCount === 1 ? '' : 's'} ended` : ''}.`,
     ]);
     return { issued: true, sms: jobs.length, rollCallsClosed: closed.rowCount ?? 0 };
