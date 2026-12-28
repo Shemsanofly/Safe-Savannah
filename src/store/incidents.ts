@@ -125,10 +125,11 @@ export interface IncidentListItem {
   emergency_type: string | null;
   report_channel: string | null;
   demo: boolean;
-  zone_id: string;
-  zone_label: string;
-  class_label: string;
-  confidence: number;
+  // A guest SOS has no camera behind it: no zone id, animal or confidence.
+  zone_id: string | null;
+  zone_label: string | null;
+  class_label: string | null;
+  confidence: number | null;
   status: EventRow['status'];
   source: EventRow['source'];
   first_seen_at: Date;
